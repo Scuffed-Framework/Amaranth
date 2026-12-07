@@ -4,6 +4,6 @@
 namespace SF::Engine {
 const uint16_t Engine_VERSION_MAJOR = 2026;
 const uint8_t Engine_VERSION_MINOR = 12;
-const uint16_t Engine_VERSION_PATCH = 25;
-const std::string_view Engine_VERSION = "2026.12.25";
+const uint16_t Engine_VERSION_PATCH = 26;
+const std::string_view Engine_VERSION = "2026.12.26";
 } // namespace SF::Engine

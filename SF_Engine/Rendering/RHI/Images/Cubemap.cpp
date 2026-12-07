@@ -14,8 +14,10 @@ namespace SF::Engine
         Image(filter, addressMode, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
               VK_FORMAT_R8G8B8A8_UNORM, 1, 6, {0, 0, 1}),
-        filename(std::move(filename)), fileSuffix(std::move(fileSuffix)), anisotropic(anisotropic), mipmap(mipmap)
+        filename(std::move(filename)), fileSuffix(std::move(fileSuffix))
     {
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
         Load();
     }
 
@@ -25,8 +27,10 @@ namespace SF::Engine
         Image(filter, addressMode, samples, layout,
               usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
               format, 1, 6, {extent.x, extent.y, 1}),
-        anisotropic(anisotropic), mipmap(mipmap), components(4)
+        components(4)
     {
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
         Load();
     }
 
@@ -36,8 +40,10 @@ namespace SF::Engine
         Image(filter, addressMode, samples, layout,
               usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
               format, 1, 6, {bitmap->GetSize().x, bitmap->GetSize().y, 1}),
-        anisotropic(anisotropic), mipmap(mipmap), components(bitmap->GetBytesPerPixel())
+        components(bitmap->GetBytesPerPixel())
     {
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
         Load(std::move(bitmap));
     }
 

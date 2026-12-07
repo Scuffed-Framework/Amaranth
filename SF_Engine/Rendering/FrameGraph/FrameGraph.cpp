@@ -18,7 +18,16 @@ namespace SF::Engine
 
         const auto handle = static_cast<ResourceHandle>(resources.size());
         resourcesByName.emplace(name, handle);
-        resources.push_back(ResourceEntry{std::move(name), std::move(resolve), initialState});
+        resources.push_back(ResourceEntry{
+                .name                     = std::move(name),
+                .resolve                  = std::move(resolve),
+                .state                    = initialState,
+                .lastView                 = VK_NULL_HANDLE,
+                .seenAttachmentGeneration = 0,
+                .generation               = 0,
+                .transient                = std::nullopt,
+                .restLayout               = VK_IMAGE_LAYOUT_UNDEFINED,
+        });
         resources.back().restLayout = restLayout;
         return handle;
     }
@@ -331,7 +340,7 @@ namespace SF::Engine
 
                 const auto transition = [&](ResourceHandle id, ResourceUsage usage)
                 {
-                    auto &res         = resources[id];
+                    auto &res = resources[id];
                     // Transients are synchronised by BuildTransientPlan() (image barriers with layouts).
                     if (res.transient)
                         return;
@@ -458,9 +467,9 @@ namespace SF::Engine
 
         bool IsWriteAccess(const VkAccessFlags2 access)
         {
-            return (access & (VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                              VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT |
-                              VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) != 0;
+            return (access &
+                    (VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
+                     VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) != 0;
         }
     } // namespace
 
@@ -517,8 +526,8 @@ namespace SF::Engine
         // Per (transient, render stage): which layout/stages/accesses the stage's passes need.
         struct StageUse
         {
-            bool general = false;
-            bool sampled = false;
+            bool general                   = false;
+            bool sampled                   = false;
             VkPipelineStageFlags2 dstStage = 0;
             VkAccessFlags2 dstAccess       = 0;
         };
@@ -621,28 +630,27 @@ namespace SF::Engine
             PassMemoryBarrier acc;
             bool any = false;
 
-            forEachTransientAccess(
-                    node,
-                    [&](const ResourceHandle id, const ResourceUsage usage)
-                    {
-                        const auto state   = GetVulkanState(usage);
-                        const bool isWrite = IsWriteAccess(state.last_access);
-                        auto &p            = pending[{id, stage}];
+            forEachTransientAccess(node,
+                                   [&](const ResourceHandle id, const ResourceUsage usage)
+                                   {
+                                       const auto state   = GetVulkanState(usage);
+                                       const bool isWrite = IsWriteAccess(state.last_access);
+                                       auto &p            = pending[{id, stage}];
 
-                        // RAW / WAW if something earlier wrote; WAR if this writes after earlier reads.
-                        if (p.write || (isWrite && p.stage != 0))
-                        {
-                            acc.srcStage |= p.stage;
-                            acc.srcAccess |= p.access;
-                            acc.dstStage |= state.last_stage;
-                            acc.dstAccess |= state.last_access;
-                            any = true;
-                            p   = {};
-                        }
-                        p.stage |= state.last_stage;
-                        p.access |= state.last_access;
-                        p.write |= isWrite;
-                    });
+                                       // RAW / WAW if something earlier wrote; WAR if this writes after earlier reads.
+                                       if (p.write || (isWrite && p.stage != 0))
+                                       {
+                                           acc.srcStage |= p.stage;
+                                           acc.srcAccess |= p.access;
+                                           acc.dstStage |= state.last_stage;
+                                           acc.dstAccess |= state.last_access;
+                                           any = true;
+                                           p   = {};
+                                       }
+                                       p.stage |= state.last_stage;
+                                       p.access |= state.last_access;
+                                       p.write |= isWrite;
+                                   });
 
             if (any)
                 passBarriers[node.GetPass()] = acc;
@@ -685,8 +693,8 @@ namespace SF::Engine
 
             requests.push_back(r);
             handles.push_back(h);
-            keys.push_back({h, r.format, w, hgt, r.extent.depth, r.mipLevels, r.arrayLayers, usage, r.firstSlot,
-                            r.lastSlot});
+            keys.push_back(
+                    {h, r.format, w, hgt, r.extent.depth, r.mipLevels, r.arrayLayers, usage, r.firstSlot, r.lastSlot});
         }
 
         // Nothing changed (Compile() re-run, SetViewExtent() to the same size): keep the images.
@@ -872,8 +880,8 @@ namespace SF::Engine
                 {
                     if (members.contains(idx))
                         continue;
-                    const bool consumes = std::ranges::any_of(
-                            dependsOn[idx], [&](const uint32_t d) { return members.contains(d); });
+                    const bool consumes =
+                            std::ranges::any_of(dependsOn[idx], [&](const uint32_t d) { return members.contains(d); });
                     if (!consumes)
                         continue;
 
@@ -916,8 +924,7 @@ namespace SF::Engine
             bool ok = true;
             for (const ResourceHandle r: touched)
             {
-                const VkImageLayout layout =
-                        resources[r].transient ? GetPlannedLayout(r, s) : resources[r].restLayout;
+                const VkImageLayout layout = resources[r].transient ? GetPlannedLayout(r, s) : resources[r].restLayout;
                 if (layout == VK_IMAGE_LAYOUT_UNDEFINED)
                 {
                     Log::Error("FrameGraph: async group of render stage {} touches '{}', whose layout isn't known. "
@@ -1046,8 +1053,8 @@ namespace SF::Engine
         const uint32_t cmpFam = dev->GetComputeFamily();
         const auto &g         = asyncGroups[group];
 
-        RecordOwnershipTransfers(gfx, g, gfxFam, cmpFam, true); // release on graphics
-        CommandBuffer &compute = lane->Fork(gfx);                // submits gfx's segment, signals fork value
+        RecordOwnershipTransfers(gfx, g, gfxFam, cmpFam, true);      // release on graphics
+        CommandBuffer &compute = lane->Fork(gfx);                    // submits gfx's segment, signals fork value
         RecordOwnershipTransfers(compute, g, gfxFam, cmpFam, false); // acquire on compute
         activeGroup = static_cast<int>(group);
     }
@@ -1060,8 +1067,8 @@ namespace SF::Engine
         const auto &g         = asyncGroups[activeGroup];
 
         RecordOwnershipTransfers(lane->Compute(), g, cmpFam, gfxFam, true); // release on compute
-        lane->Join(gfx);                                                      // submit compute, gate gfx
-        RecordOwnershipTransfers(gfx, g, cmpFam, gfxFam, false);              // acquire on graphics
+        lane->Join(gfx);                                                    // submit compute, gate gfx
+        RecordOwnershipTransfers(gfx, g, cmpFam, gfxFam, false);            // acquire on graphics
         activeGroup = -1;
     }
 
