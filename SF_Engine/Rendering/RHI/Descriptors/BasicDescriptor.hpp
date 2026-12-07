@@ -5,6 +5,7 @@
 #endif
 #include <volk.h>
 
+#include <Core/ConstructorManagement.hpp>
 #include <cstdint>
 #include <memory>
 #include <optional>

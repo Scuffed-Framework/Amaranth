@@ -82,19 +82,21 @@ namespace SF::Engine
         return out;
     }
 
-    RhiRenderPipeline::RhiRenderPipeline(
-            RenderTargetFormats targets, std::filesystem::path shaderPath,
-            std::vector<Shader::VertexInput> vertexInputs, std::vector<Shader::Define> defines, Depth depth,
-            const VkPrimitiveTopology topology, const VkPolygonMode polygonMode, const VkCullModeFlags cullMode,
-            const VkFrontFace frontFace, const bool pushDescriptors,
-            std::vector<VkDescriptorSetLayout> additionalLayouts, const Blend blend,
-            std::vector<VkPipelineColorBlendAttachmentState> blendStates, const uint32_t patchControlPoints) :
+    RhiRenderPipeline::RhiRenderPipeline(RenderTargetFormats targets, std::filesystem::path shaderPath,
+                                         std::vector<Shader::VertexInput> vertexInputs,
+                                         std::vector<Shader::Define> defines, Depth depth,
+                                         const VkPrimitiveTopology topology, const VkPolygonMode polygonMode,
+                                         const VkCullModeFlags cullMode, const VkFrontFace frontFace,
+                                         const bool pushDescriptors,
+                                         std::vector<VkDescriptorSetLayout> additionalLayouts, const Blend blend,
+                                         std::vector<VkPipelineColorBlendAttachmentState> blendStates,
+                                         const uint32_t patchControlPoints) :
         stage({0, 0}), shaderPath(std::move(shaderPath)), vertexInputs(std::move(vertexInputs)),
         defines(std::move(defines)), mode(targets.color.size() == 1 ? Mode::Polygon : Mode::MRT), depth(depth),
         topology(topology), polygonMode(polygonMode), cullMode(cullMode), frontFace(frontFace),
         pushDescriptors(pushDescriptors), patchControlPoints(patchControlPoints), dynamicStates(DYNAMIC_STATES),
-        pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS), blend(blend), customBlendStates(std::move(blendStates)),
-        additionalLayouts(std::move(additionalLayouts)), targets_(std::move(targets))
+        pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS), targets_(std::move(targets)), blend(blend),
+        customBlendStates(std::move(blendStates)), additionalLayouts(std::move(additionalLayouts))
     {
         device_ = *RenderSystem::Get()->GetLogicalDevice();
         sort(this->vertexInputs.begin(), this->vertexInputs.end());

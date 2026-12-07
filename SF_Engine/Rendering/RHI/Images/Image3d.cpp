@@ -37,7 +37,7 @@ namespace SF::Engine
         CreateImage(image, allocation, extent, format, samples, VK_IMAGE_TILING_OPTIMAL, usage,
                     VMA_MEMORY_USAGE_GPU_ONLY, mipLevels, 1, VK_IMAGE_TYPE_3D);
 
-        CreateImageSampler(sampler, filter, addressMode, anisotropic_, mipLevels);
+        CreateImageSampler(sampler, filter, addressMode, anisotropic, mipLevels);
 
         CreateImageView(image, view, VK_IMAGE_VIEW_TYPE_3D, format, VK_IMAGE_ASPECT_COLOR_BIT, mipLevels, 0, 1, 0);
 

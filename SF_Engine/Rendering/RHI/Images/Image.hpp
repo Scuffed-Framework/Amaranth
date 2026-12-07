@@ -214,7 +214,7 @@ namespace SF::Engine
         }
     };
 
-    inline void ImageBarrier(CommandBuffer cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
+    inline void ImageBarrier(const CommandBuffer &cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
                              VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
                              VkPipelineStageFlags dstStage, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT,
                              uint32_t mipLevel = 0, uint32_t arrayLayer = 0)
@@ -237,9 +237,9 @@ namespace SF::Engine
         vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
 
-    inline void ImageArrayBarrier(CommandBuffer cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
-                                  VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
-                                  VkPipelineStageFlags dstStage, uint32_t layerCount,
+    inline void ImageArrayBarrier(const CommandBuffer &cmd, VkImage image, VkImageLayout oldLayout,
+                                  VkImageLayout newLayout, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                                  VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage, uint32_t layerCount,
                                   VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT)
     {
         VkImageMemoryBarrier b;
