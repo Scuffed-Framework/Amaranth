@@ -5,9 +5,9 @@
 
 #include <Assets/AssetPipeline.hpp>
 #include <Assets/AssetRef.hpp>
-#include <Rendering/Material/Color/Color.hpp>
-#include <Rendering/Material/Material.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
+#include <Rendering/Visuals/Material/Color/Color.hpp>
+#include <Rendering/Visuals/Material/Material.hpp>
 #include <filesystem>
 #include <memory>
 #include <span>

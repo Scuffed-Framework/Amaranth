@@ -79,12 +79,12 @@ namespace SF::Engine
             std::string name;
             std::string typeLabel;
             Vec4 accent{0.5f, 0.5f, 0.5f, 1.0f};
-            bool selected        = false;
-            bool highlighted     = false; // e.g. the open scene (name drawn in the highlight colour)
-            bool editing         = false; // replaces the name with the inline rename field
-            ImTextureID thumbTex = 0;     // 0 = draw `glyph` instead
-            Vec2 thumbSize{};             // pixel size of thumbTex, for aspect-correct fitting (0 = square)
-            float thumbScale  = 1.0f;     // <1 for icon-style thumbnails that shouldn't fill the box
+            bool selected     = false;
+            bool highlighted  = false; // e.g. the open scene (name drawn in the highlight colour)
+            bool editing      = false; // replaces the name with the inline rename field
+            uint64_t thumbTex = 0;     // 0 = draw `glyph` instead
+            Vec2 thumbSize{};          // pixel size of thumbTex, for aspect-correct fitting (0 = square)
+            float thumbScale  = 1.0f;  // <1 for icon-style thumbnails that shouldn't fill the box
             const char *glyph = nullptr;
             TileDnD dnd;
         };
@@ -98,7 +98,7 @@ namespace SF::Engine
 
         struct TexturePreview
         {
-            ImTextureID textureID = 0; // null
+            uint64_t textureID = 0; // null
             UVec2 size{};
             bool isValid = false;
         };
@@ -148,7 +148,7 @@ namespace SF::Engine
         // Draws one card. Its invisible button is left as the "last item" (unless `editing`), so callers can
         // attach a context menu straight after.
         CardResult DrawCard(const CardDesc &card);
-        bool ResolveThumbnail(const std::shared_ptr<AssetBase> &asset, ImTextureID &texture, Vec2 &size);
+        bool ResolveThumbnail(const std::shared_ptr<AssetBase> &asset, uint64_t &texture, Vec2 &size);
         void DrawFolderTile(const DirEntry &folder);
         void DrawSceneFileTile(const DirEntry &scene);
         void DrawNewSceneTile();
@@ -230,7 +230,7 @@ namespace SF::Engine
 
         // filtering
         char m_searchBuffer[256] = {};
-        std::string m_searchFilter; // lower-cased copy of m_searchBuffer
+        std::string m_searchFilter;                   // lower-cased copy of m_searchBuffer
         const AssetClassInfo *m_typeFilter = nullptr; // null = every class
 
         // selection + previews

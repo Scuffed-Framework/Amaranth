@@ -4,7 +4,7 @@
 #include <LowLevel/XML/XMLModule.hpp>
 #include <Math/BasicMath.hpp>
 #include <Math/Vector.hpp>
-#include <Rendering/Material/Color/Color.hpp>
+#include <Rendering/Visuals/Material/Color/Color.hpp>
 #include <Scene/SceneSerialization.hpp>
 #include <string>
 #include "LightingTypes.hpp"

@@ -3082,7 +3082,7 @@ ImFontAtlas::ImFontAtlas()
     TexMinHeight        = 128;
     TexMaxWidth         = 8192;
     TexMaxHeight        = 8192;
-    TexRef._TexID       = ImTextureID_Invalid;
+    TexRef._TexID       = ImTexIdInvalid;
     RendererHasTextures = false; // Assumed false by default, as apps can call e.g Atlas::Build() after backend init and
                                  // before ImGui can update.
     TexNextUniqueID     = 1;
@@ -3196,7 +3196,7 @@ void ImFontAtlasUpdateNewFrame(ImFontAtlas *atlas, int frame_count, bool rendere
         // Update and remove if requested
         ImTextureData *tex = atlas->TexList[tex_n];
         if (tex->Status == ImTextureStatus_WantCreate && atlas->RendererHasTextures)
-            IM_ASSERT(tex->TexID == ImTextureID_Invalid && tex->BackendUserData == nullptr &&
+            IM_ASSERT(tex->TexID == ImTexIdInvalid && tex->BackendUserData == nullptr &&
                       "Backend set texture's TexID/BackendUserData but did not update Status to OK.");
 
         bool remove_from_list = ImTextureDataUpdateNewFrame(tex);
@@ -3281,14 +3281,14 @@ bool ImTextureDataUpdateNewFrame(ImTextureData *tex)
     // If a texture has never reached the backend, they don't need to know about it.
     // (note: backends between 1.92.0 and 1.92.4 could set an already destroyed texture to ImTextureStatus_WantDestroy
     //  when invalidating graphics objects twice, which would previously remove it from the list and crash.)
-    if (tex->Status == ImTextureStatus_WantDestroy && tex->TexID == ImTextureID_Invalid &&
-        tex->BackendUserData == nullptr && tex->QueueUserData == nullptr)
+    if (tex->Status == ImTextureStatus_WantDestroy && tex->TexID == ImTexIdInvalid && tex->BackendUserData == nullptr &&
+        tex->QueueUserData == nullptr)
         tex->Status = ImTextureStatus_Destroyed;
 
     // Process texture being destroyed
     if (tex->Status == ImTextureStatus_Destroyed)
     {
-        IM_ASSERT(tex->TexID == ImTextureID_Invalid && tex->BackendUserData == nullptr &&
+        IM_ASSERT(tex->TexID == ImTexIdInvalid && tex->BackendUserData == nullptr &&
                   "Backend set texture Status to Destroyed but did not clear TexID/BackendUserData!");
         IM_ASSERT(tex->QueueUserData == nullptr &&
                   "Texture queue set Status to Destroyed but did not clear QueueUserData!");
@@ -4045,7 +4045,7 @@ static void ImFontAtlasBuildUpdateTexDataLines(ImFontAtlas *atlas)
     // The +2 here is to give space for the end caps, whilst height +1 is to accommodate the fact we have a zero-width
     // row This generates a triangular shape in the texture, with the various line widths stacked on top of each other
     // to allow interpolation between them
-    for (int n = 0; n < (int)IM_DRAWLIST_TEX_LINES_WIDTH_MAX + 1; n++) // +1 because of the zero-width row
+    for (int n = 0; n < (int) IM_DRAWLIST_TEX_LINES_WIDTH_MAX + 1; n++) // +1 because of the zero-width row
     {
         // Each line consists of at least two empty pixels at the ends, with a line of solid pixels in the middle
         const int y          = n;
@@ -4512,7 +4512,7 @@ ImTextureData *ImFontAtlasTextureAdd(ImFontAtlas *atlas, int w, int h)
     /*if (old_tex != nullptr && old_tex->Status == ImTextureStatus_WantCreate)
     {
         // Reuse texture not yet used by backend.
-        IM_ASSERT(old_tex->TexID == ImTextureID_Invalid && old_tex->BackendUserData == nullptr);
+        IM_ASSERT(old_tex->TexID == ImTexIdInvalid && old_tex->BackendUserData == nullptr);
         old_tex->DestroyPixels();
         old_tex->Updates.clear();
         new_tex = old_tex;

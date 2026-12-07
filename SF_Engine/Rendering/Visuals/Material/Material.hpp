@@ -2,8 +2,8 @@
 #include <EntityComponentSystem/Component.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
 #include <Math/BasicMath.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <memory>
 #include "Color/Color.hpp"
 

@@ -5693,7 +5693,7 @@ void IGFD::FileDialog::m_DrawThumbnailsListView(::SF::Engine::Vec2 vSize)
                         }
                         if (th->isReadyToDisplay && th->textureID)
                         {
-                            ImGui::Image((ImTextureID) th->textureID,
+                            ImGui::Image((uint64_t) th->textureID,
                                          ::SF::Engine::Vec2((float) th->textureWidth, (float) th->textureHeight));
                         }
                         m_DisplayFileInfosTooltip(i, column_id, pInfos);

@@ -6,10 +6,10 @@
 #include "SystemHolder.hpp"
 
 #include <Math/Transform.hpp>
-#include <Rendering/Lighting/Light.hpp>
-#include <Rendering/Lighting/LitMeshSFERenderpass.hpp>
-#include <Rendering/Material/Material.hpp>
 #include <Rendering/Mesh/Mesh.hpp>
+#include <Rendering/Visuals/Lighting/Light.hpp>
+#include <Rendering/Visuals/Lighting/LitMeshSFERenderpass.hpp>
+#include <Rendering/Visuals/Material/Material.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/AtmosphereSFERenderpass.hpp>
 
 #include <Assets/AssetPipeline.hpp>

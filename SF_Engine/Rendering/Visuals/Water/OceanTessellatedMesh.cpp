@@ -1,6 +1,6 @@
 #include "OceanTessellatedMesh.hpp"
 
-#include <Rendering/Mesh/Vertex.hpp> // SF::Engine::PatchVertex
+#include <Rendering/Visuals/Mesh/Vertex.hpp> // SF::Engine::PatchVertex
 #include <cmath>
 #include <cstdio>
 #include <cstring>

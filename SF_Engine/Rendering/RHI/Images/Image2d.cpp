@@ -108,7 +108,7 @@ namespace SF::Engine
         Image::GenerateTexId();
     }
 
-    void Image2d::SetPixels(const uint8_t *pixels, uint32_t layerCount, uint32_t baseArrayLayer)
+    void Image2d::SetPixels(const uint8_t *pixels, uint32_t layerCount, uint32_t baseArrayLayer) const
     {
         Buffer bufferStaging(extent.x * extent.y * components * layerCount, VK_BUFFER_USAGE_TRANSFER_SRC_BIT,
                              VMA_MEMORY_USAGE_CPU_ONLY);
@@ -160,8 +160,6 @@ namespace SF::Engine
             case VK_FORMAT_R32G32B32A32_UINT:
                 return 16;
             default:
-                // Unlisted format used with the extent ctor + SetPixels : add it
-                // above rather than silently guessing wrong.
                 throw std::runtime_error("Image2d::BytesPerPixelForFormat: unhandled VkFormat");
         }
     }

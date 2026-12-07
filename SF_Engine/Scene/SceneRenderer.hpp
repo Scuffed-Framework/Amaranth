@@ -1,13 +1,13 @@
 #pragma once
 #include <Rendering/FrameGraph/EngineRenderpassInitRegistry.hpp>
 #include <Rendering/FrameGraph/Stage.hpp>
-#include <Rendering/Lighting/ClusterCullSFERenderpass.hpp>
-#include <Rendering/Lighting/GBufferPass.hpp>
 #include <Rendering/Mesh/Mesh.hpp>
 #include <Rendering/Mesh/MeshFactory.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/Renderer.hpp>
 #include <Rendering/Visuals/HiZ/HiZSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/ClusterCullSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/GBufferPass.hpp>
 #include <Rendering/Visuals/ReflectionProbe/ReflectionProbeSFERenderpass.hpp>
 #include <Rendering/Visuals/SSR/SSRSFERenderpass.hpp>
 #include <Rendering/Visuals/Sky/AtmosphereController.hpp>

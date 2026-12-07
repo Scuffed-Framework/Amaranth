@@ -3,14 +3,13 @@
 #include <cassert>
 #include <filesystem>
 #include <memory>
+#include <source_location>
 #include <string_view>
 #include <utility>
 
 #include <Math/Time.hpp>
 
 #include <spdlog/fmt/fmt.h>
-#include <spdlog/sinks/basic_file_sink.h>
-#include <spdlog/sinks/stdout_color_sinks.h>
 #include <spdlog/spdlog.h>
 
 // X11 headers are this engine's no1 enemy
@@ -95,6 +94,21 @@ namespace SF::Engine
             }
         }
 
+        /**
+         * @param level logging level
+         * @param fmt message
+         * @param args data put into {} inside the message
+         */
+        template<typename... Args>
+        static void WithLine(spdlog::level::level_enum level, fmt::format_string<Args...> fmt, Args &&...args)
+        {
+            if (auto &loggerRef = GetLogger())
+            {
+                auto source = std::source_location::current();
+                loggerRef->log(source, level, fmt, std::forward<Args>(args)...);
+            }
+        }
+
         // examples:
         // Log::Print({Log::Styles::Bold, Log::Colors::Cyan}, "Loaded {} meshes", 12);
         // Log::Print({Log::Styles::Underlined, Log::Colors::LightGreen}, "Shader compiled");
@@ -128,7 +142,7 @@ namespace SF::Engine
         }
 
         /**
-         * Outputs a info message into the console.
+         * Outputs an info message into the console.
          * Uses spdlog format strings: Log::Info("Value: {}", myValue);
          */
         template<typename... Args>
@@ -154,7 +168,7 @@ namespace SF::Engine
         }
 
         /**
-         * Outputs a error message into the console.
+         * Outputs an error message into the console.
          * Uses spdlog format strings: Log::Error("Value: {}", myValue);
          */
         template<typename... Args>
@@ -301,12 +315,12 @@ namespace SF::Engine
 } // namespace SF::Engine
 
 // Convenience macros for logging
-#define ENGINE_LOG_TRACE(...) ::SF::Engine::Log::GetLogger()->trace(__VA_ARGS__)
-#define ENGINE_LOG_DEBUG(...) ::SF::Engine::Log::GetLogger()->debug(__VA_ARGS__)
-#define ENGINE_LOG_INFO(...) ::SF::Engine::Log::GetLogger()->info(__VA_ARGS__)
-#define ENGINE_LOG_WARN(...) ::SF::Engine::Log::GetLogger()->warn(__VA_ARGS__)
-#define ENGINE_LOG_ERROR(...) ::SF::Engine::Log::GetLogger()->error(__VA_ARGS__)
-#define ENGINE_LOG_CRITICAL(...) ::SF::Engine::Log::GetLogger()->critical(__VA_ARGS__)
+#define ENGINE_LOG_TRACE(level, ...) ::SF::Engine::Log::WithLine(level, __VA_ARGS__)
+#define ENGINE_LOG_DEBUG(...) ::SF::Engine::Log::Debug(__VA_ARGS__)
+#define ENGINE_LOG_INFO(...) ::SF::Engine::Log::Info(__VA_ARGS__)
+#define ENGINE_LOG_WARN(...) ::SF::Engine::Log::Warning(__VA_ARGS__)
+#define ENGINE_LOG_ERROR(...) ::SF::Engine::Log::Error(__VA_ARGS__)
+#define ENGINE_LOG_CRITICAL(...) ::SF::Engine::Log::Critical(__VA_ARGS__)
 
 #define ENGINE_LOG_ASSERT(expr, ...)                                                                                   \
     do                                                                                                                 \

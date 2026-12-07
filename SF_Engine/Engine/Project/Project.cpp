@@ -72,7 +72,7 @@ namespace SF::Engine
             if (img)
             {
                 // Wire up texture handle here:
-                // ImGui::Image((ImTextureID)(intptr_t)img->GetTextureID(), size);
+                // ImGui::Image((uint64_t)(intptr_t)img->GetTextureID(), size);
                 // For now draw a tinted placeholder so it looks distinct.
                 dl->AddRectFilled(cursor, {cursor.x + size.x, cursor.y + size.y}, PackCol32(30, 50, 70, 255));
                 dl->AddRect(cursor, {cursor.x + size.x, cursor.y + size.y}, PackCol32(80, 140, 200, 255));

@@ -68,8 +68,7 @@ namespace SF::Engine
         vp->SetDesiredExtent(avail);
 
         // awful. just awful.
-        ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(vp->GetImGuiTexture())),
-                     ImGui::GetContentRegionAvail());
+        ImGui::Image(ImTextureRef(reinterpret_cast<uint64_t>(vp->GetImGuiTexture())), ImGui::GetContentRegionAvail());
         ImGui::End();
     }
 } // namespace SF::Engine

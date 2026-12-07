@@ -5,8 +5,8 @@
 #include <Math/Transform.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/Lighting/DeferredLightSFERenderpass.hpp>
-#include <Rendering/Lighting/ForwardTransparentSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/DeferredLightSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/ForwardTransparentSFERenderpass.hpp>
 #include <Rendering/RHI/Renderpass/FullscreenPass.hpp>
 #include <Rendering/RenderSystem.hpp>
 #include <Scene/Scene.hpp>

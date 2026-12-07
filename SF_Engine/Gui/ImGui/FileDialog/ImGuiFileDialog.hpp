@@ -110,8 +110,8 @@ enum ImGuiFileDialogFlags_
 
     // default behavior when no flags is defined. seems to be the more common cases
     ImGuiFileDialogFlags_Default = ImGuiFileDialogFlags_ConfirmOverwrite | //
-                                   ImGuiFileDialogFlags_Modal |            //
-                                   ImGuiFileDialogFlags_HideColumnType
+            ImGuiFileDialogFlags_Modal |                                   //
+            ImGuiFileDialogFlags_HideColumnType
 };
 
 // flags used for GetFilePathName(flag) or GetSelection(flag)
@@ -189,7 +189,7 @@ struct IGFD_Thumbnail_Info
     int textureHeight               = 0; // height of the texture to upload
     int textureChannels             = 0; // count channels of the texture to upload
     unsigned char *textureFileDatas = 0; // file texture datas, will be rested to null after gpu upload
-    void *textureID                 = 0; // 2d texture id (void* is like ImtextureID type) (GL, DX, VK, Etc..)
+    void *textureID                 = 0; // 2d texture id (void* is like uint64_t type) (GL, DX, VK, Etc..)
     void *userDatas                 = 0; // user datas
 };
 #endif // USE_THUMBNAILS
@@ -609,11 +609,12 @@ namespace IGFD
     #ifdef USE_THUMBNAILS
         std::string headerFileThumbnails; // detail view name of column thumbnails
         bool sortingDirection[5] = {      // true => Ascending, false => Descending
-                defaultSortOrderFilename, defaultSortOrderType, defaultSortOrderSize, defaultSortOrderDate,
-                defaultSortOrderThumbnails};
+                                    defaultSortOrderFilename, defaultSortOrderType, defaultSortOrderSize,
+                                    defaultSortOrderDate, defaultSortOrderThumbnails};
     #else
-        bool sortingDirection[4] = { // true => Ascending, false => Descending
-                defaultSortOrderFilename, defaultSortOrderType, defaultSortOrderSize, defaultSortOrderDate};
+        bool sortingDirection[4] = {// true => Ascending, false => Descending
+                                    defaultSortOrderFilename, defaultSortOrderType, defaultSortOrderSize,
+                                    defaultSortOrderDate};
     #endif
         SortingFieldEnum sortingField = SortingFieldEnum::FIELD_FILENAME; // detail view sorting column
         bool showDevices              = false;                            // devices are shown (only on os windows)
@@ -1055,18 +1056,18 @@ namespace IGFD
                 const FileStyle &vInfos); // Filter Extention Struct who contain Color and Icon/Text for the display of
                                           // the file with extention filter
         void SetFileStyle(                // SetExtention datas for have custom display of particular file type
-                const IGFD_FileStyleFlags &vFlags, // file style
-                const char *vCriteria,             // extention filter to tune
-                const ::SF::Engine::Vec4 &vColor,  // wanted color for the display of the file with extention filter
-                const std::string &vIcon = "",     // wanted text or icon of the file with extention filter
-                ImFont *vFont            = nullptr);          // wanted font
+                const IGFD_FileStyleFlags &vFlags,   // file style
+                const char *vCriteria,               // extention filter to tune
+                const ::SF::Engine::Vec4 &vColor,    // wanted color for the display of the file with extention filter
+                const std::string &vIcon = "",       // wanted text or icon of the file with extention filter
+                ImFont *vFont            = nullptr); // wanted font
         void SetFileStyle(FileStyle::FileStyleFunctor vFunctor); // set file style via lambda function
         bool GetFileStyle(                                       // GetExtention datas. return true is extention exist
                 const IGFD_FileStyleFlags &vFlags,               // file style
                 const std::string &vCriteria,                    // extention filter (same as used in SetExtentionInfos)
                 ::SF::Engine::Vec4 *vOutColor,                   // color to retrieve
                 std::string *vOutIcon = nullptr,                 // icon or text to retrieve
-                ImFont **vOutFont     = nullptr);                    // font to retreive
+                ImFont **vOutFont     = nullptr);                // font to retreive
         void ClearFilesStyle();                                  // clear extentions setttings
 
         void SetLocales(                         // set locales to use before and after the dialog display

@@ -4,8 +4,8 @@
 #include <Engine/Engine.hpp>
 
 #include <Platform/Windowing/WindowManager.hpp>
-#include <Rendering/Lighting/LightManager.hpp>
 #include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
+#include <Rendering/Visuals/Lighting/LightManager.hpp>
 
 #include <Math/BasicMath.hpp>
 #include <Math/Time.hpp>

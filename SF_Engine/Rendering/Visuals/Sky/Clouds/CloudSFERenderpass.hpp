@@ -2,12 +2,12 @@
 
 #include <Gui/ImGui/UIRegistry.hpp>
 #include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/LUT/AlligatorNoiseLUT.hpp>
-#include <Rendering/LUT/BlueNoiseLUT.hpp>
 #include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
 #include <Rendering/RHI/Memory/UniformBuffer.hpp>
 #include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
 #include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
+#include <Rendering/Visuals/LUT/AlligatorNoiseLUT.hpp>
+#include <Rendering/Visuals/LUT/BlueNoiseLUT.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/AtmosphereParams.hpp>
 #include "../Atmosphere/LUT/AerialPerspectiveLUT.hpp"
 #include "../Atmosphere/LUT/MultiScatterLUT.hpp"

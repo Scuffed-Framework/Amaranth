@@ -2,10 +2,10 @@
 
 #include <Math/BasicMath.hpp>
 #include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
 #include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <memory>
 #include <vector>
 #include "LightManager.hpp"

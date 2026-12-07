@@ -42,7 +42,7 @@
 Index of this file:
 // [SECTION] Header mess
 // [SECTION] Forward declarations and basic types
-// [SECTION] Texture identifiers (ImTextureID, ImTextureRef)
+// [SECTION] Texture identifiers (uint64_t, ImTextureRef)
 // [SECTION] Dear ImGui end-user API functions
 // [SECTION] Flags & Enumerations
 // [SECTION] Tables API flags and structures (ImGuiTableFlags, ImGuiTableColumnFlags, ImGuiTableRowFlags,
@@ -65,13 +65,13 @@ ImFont)
 */
 
 #include <Math/BasicMath.hpp>
+#include <Rendering/Visuals/Material/Color/Color.hpp>
 #include <cfloat> // FLT_MIN, FLT_MAX
 #include <cstdarg>
 #include <cstddef>
 #include <cstdint>
 #include <cstring> // memset, memmove, memcpy, strlen, strchr, strcpy, strcmp
 #include "Macros.hpp"
-#include "Rendering/Material/Color/Color.hpp"
 
 
 // Scalar data types
@@ -247,83 +247,50 @@ typedef void (*ImGuiMemFreeFunc)(void *ptr,
                                  void *user_data); // Function signature for ImGui::SetAllocatorFunctions()
 
 
-//-----------------------------------------------------------------------------
-// [SECTION] Texture identifiers (ImTextureID, ImTextureRef)
-//-----------------------------------------------------------------------------
-
-// ImTextureID = backend specific, low-level identifier for a texture uploaded in GPU/graphics system.
-// [Compile-time configurable type]
-// - When a Rendered Backend creates a texture, it store its native identifier into a ImTextureID value.
-//   (e.g. Used by DX11 backend to a `ID3D11ShaderResourceView*`; Used by OpenGL backends to store `GLuint`;
-//         Used by SDLGPU backend to store a `SDL_GPUTextureSamplerBinding*`, etc.).
-// - User may submit their own textures to e.g. ImGui::Image() function by passing this value.
-// - During the rendering loop, the Renderer Backend retrieve the ImTextureID, which stored inside a
-//   ImTextureRef, which is stored inside a ImDrawCmd.
-// - Compile-time type configuration:
-//   - To use something other than a 64-bit value: add '#define ImTextureID MyTextureType*' in your imconfig.h file.
-//   - This can be whatever to you want it to be! read the FAQ entry about textures for details.
-//   - You may decide to store a higher-level structure containing texture, sampler, shader etc. with various
-//     constructors if you like. You will need to implement ==/!= operators.
-// History:
-// - In v1.91.4 (2024/10/08): the default type for ImTextureID was changed from 'void*' to 'uint64_t'. This allowed
-// backends requiring 64-bit worth of data to build on 32-bit architectures. Use intermediary intptr_t cast and read
-// FAQ if you have casting warnings.
-// - In v1.92.0 (2025/06/11): added ImTextureRef which carry either a ImTextureID either a pointer to internal
-// texture atlas. All user facing functions taking ImTextureID changed to ImTextureRef
-#ifndef ImTextureID
-typedef uint64_t ImTextureID; // Default: store up to 64-bits (any pointer or integer). A majority of backends are
-                              // ok with that.
+#ifndef ImTexIdInvalid
+    #define ImTexIdInvalid ((uint64_t) 0)
 #endif
 
-// Define this if you need to change the invalid value for your backend.
-// - If your backend is using ImTextureID to store an index/offset and you need 0 to be valid, You can add '#define
-// ImTextureID_Invalid ((ImTextureID)-1)' in your imconfig.h file.
-// - From 2026/03/12 to 2026/03/19 we experimented with changing to default to -1, but I worried it would cause too
-// many issues in third-party code so it was reverted.
-#ifndef ImTextureID_Invalid
-    #define ImTextureID_Invalid ((ImTextureID) 0)
-#endif
-
-// ImTextureRef = higher-level identifier for a texture. Store a ImTextureID _or_ a ImTextureData*.
+// ImTextureRef = higher-level identifier for a texture. Store a uint64_t _or_ a ImTextureData*.
 // The identifier is valid even before the texture has been uploaded to the GPU/graphics system.
 // This is what gets passed to functions such as `ImGui::Image()`, `ImDrawList::AddImage()`.
 // This is what gets stored in draw commands (`ImDrawCmd`) to identify a texture during rendering.
-// - When a texture is created by user code (e.g. custom images), we directly store the low-level ImTextureID.
-//   Because of this, when displaying your own texture you are likely to ever only manage ImTextureID values on your
+// - When a texture is created by user code (e.g. custom images), we directly store the low-level uint64_t.
+//   Because of this, when displaying your own texture you are likely to ever only manage uint64_t values on your
 //   side.
 // - When a texture is created by the backend, we stores a ImTextureData* which becomes an indirection
-//   to extract the ImTextureID value during rendering, after texture upload has happened.
+//   to extract the uint64_t value during rendering, after texture upload has happened.
 // - To create a ImTextureRef from a ImTextureData you can use ImTextureData::GetTexRef().
 //   We intentionally do not provide an ImTextureRef constructor for this: we don't expect this
 //   to be frequently useful to the end-user, and it would be erroneously called by many legacy code.
 // - If you want to bind the current atlas when using custom rectangle, you can use io.Fonts->TexRef.
 // - Binding generators for languages such as C (which don't have constructors), should provide a helper, e.g.
-//      inline ImTextureRef ImTextureRefFromID(ImTextureID tex_id) { ImTextureRef tex_ref = { ._TexData = nullptr,
+//      inline ImTextureRef ImTextureRefFromID(uint64_t tex_id) { ImTextureRef tex_ref = { ._TexData = nullptr,
 //      .TexID = tex_id }; return tex_ref; }
-// In 1.92 we changed most drawing functions using ImTextureID to use ImTextureRef.
-// We intentionally do not provide an implicit ImTextureRef -> ImTextureID cast operator because it is technically
-// lossy to convert ImTextureRef to ImTextureID before rendering.
+// In 1.92 we changed most drawing functions using uint64_t to use ImTextureRef.
+// We intentionally do not provide an implicit ImTextureRef -> uint64_t cast operator because it is technically
+// lossy to convert ImTextureRef to uint64_t before rendering.
 IM_MSVC_RUNTIME_CHECKS_OFF
 struct ImTextureRef
 {
     ImTextureRef()
     {
         _TexData = nullptr;
-        _TexID   = ImTextureID_Invalid;
+        _TexID   = ImTexIdInvalid;
     }
-    ImTextureRef(ImTextureID tex_id)
+    ImTextureRef(uint64_t tex_id)
     {
         _TexData = nullptr;
         _TexID   = tex_id;
     }
 
-    [[nodiscard]] inline ImTextureID
+    [[nodiscard]] inline uint64_t
     GetTexID() const; // == (_TexData ? _TexData->TexID : _TexID) // Implemented below in the file.
 
     // Members (either are set, never both!)
-    ImTextureData *_TexData; //      A texture, generally owned by a ImFontAtlas. Will convert to ImTextureID during
+    ImTextureData *_TexData; //      A texture, generally owned by a ImFontAtlas. Will convert to uint64_t during
     //      render loop, after texture has been uploaded.
-    ImTextureID _TexID; // _OR_ Low-level backend texture identifier, if already uploaded or created by user/app.
+    uint64_t _TexID; // _OR_ Low-level backend texture identifier, if already uploaded or created by user/app.
     // Generally provided to e.g. ImGui::Image() calls.
 };
 IM_MSVC_RUNTIME_CHECKS_RESTORE
@@ -774,7 +741,7 @@ namespace ImGui
                          const char *url = nullptr); // hyperlink text button, automatically open file/url when clicked
 
     // Widgets: Images
-    // - Read about ImTextureID/ImTextureRef  here:
+    // - Read about uint64_t/ImTextureRef  here:
     // https://github.com/ocornut/imgui/wiki/Image-Loading-and-Displaying-Examples
     // - 'uv0' and 'uv1' are texture coordinates. Read about them from the same link above.
     // - Image() adds style.ImageBorderSize on each side, ImageButton() adds style.FramePadding on each side.
@@ -4821,7 +4788,7 @@ struct ImDrawCmd
     // rectangle in "viewport" coordinates
     ImTextureRef TexRef; // 16   // Reference to a font/texture atlas (where backend called ImTextureData::SetTexID())
     // or to a user-provided texture ID (via e.g. ImGui::Image() calls). Both will lead to a
-    // ImTextureID value.
+    // uint64_t value.
     unsigned int
             VtxOffset{}; // 4    // Start offset in vertex buffer. ImGuiBackendFlags_RendererHasVtxOffset: always 0,
     // otherwise may be >0 to support meshes larger than 64K vertices with 16-bit indices.
@@ -4840,10 +4807,10 @@ struct ImDrawCmd
 
     ImDrawCmd() { memset((void *) this, 0, sizeof(*this)); } // Also ensure our padding fields are zeroed
 
-    // Since 1.83: returns ImTextureID associated with this draw call. Warning: DO NOT assume this is always same as
+    // Since 1.83: returns uint64_t associated with this draw call. Warning: DO NOT assume this is always same as
     // 'TextureId' (we will change this function for an upcoming feature) Since 1.92: removed ImDrawCmd::TextureId
     // field, the getter function must be used!
-    [[nodiscard]] inline ImTextureID GetTexID() const; // == (TexRef._TexData ? TexRef._TexData->TexID : TexRef._TexID)
+    [[nodiscard]] inline uint64_t GetTexID() const; // == (TexRef._TexData ? TexRef._TexData->TexID : TexRef._TexID)
 };
 
 struct ImDrawVert
@@ -5072,7 +5039,7 @@ struct ImDrawList
     void AddConcavePolyFilled(const ::SF::Engine::Vec2 *points, int num_points, uint32_t col);
 
     // Image primitives
-    // - Read FAQ to understand what ImTextureID/ImTextureRef are.
+    // - Read FAQ to understand what uint64_t/ImTextureRef are.
     // - "p_min" and "p_max" represent the upper-left and lower-right corners of the rectangle.
     // - "uv_min" and "uv_max" represent the normalized texture coordinates to use for those corners. Using
     // (0,0)->(1,1) texture coordinates will generally display the entire texture.
@@ -5273,8 +5240,8 @@ struct ImDrawData
 // [SECTION] Texture API (ImTextureFormat, ImTextureStatus, ImTextureRect, ImTextureData)
 //-----------------------------------------------------------------------------
 // In principle, the only data types that user/application code should care about are 'ImTextureRef' and
-// 'ImTextureID'. They are defined above in this header file. Read their description to the difference between
-// ImTextureRef and ImTextureID. FOR ALL OTHER ImTextureXXXX TYPES: ONLY CORE LIBRARY AND RENDERER BACKENDS NEED TO
+// 'uint64_t'. They are defined above in this header file. Read their description to the difference between
+// ImTextureRef and uint64_t. FOR ALL OTHER ImTextureXXXX TYPES: ONLY CORE LIBRARY AND RENDERER BACKENDS NEED TO
 // KNOW AND CARE ABOUT THEM.
 //-----------------------------------------------------------------------------
 
@@ -5314,7 +5281,7 @@ struct ImTextureRect
 // This is only useful for (1) core library and (2) backends. End-user/applications do not need to care about this.
 // Renderer Backends will create a GPU-side version of this.
 // Why does we store two identifiers: TexID and BackendUserData?
-// - ImTextureID    TexID           = lower-level identifier stored in ImDrawCmd. ImDrawCmd can refer to textures
+// - uint64_t    TexID           = lower-level identifier stored in ImDrawCmd. ImDrawCmd can refer to textures
 // not created by the backend, and for which there's no ImTextureData.
 // - void*          BackendUserData = higher-level opaque storage for backend own book-keeping. Some backends may
 // have enough with TexID and not need both. In columns below: who reads/writes each fields? 'r'=read, 'w'=write,
@@ -5333,8 +5300,8 @@ struct ImTextureData
                              // (e.g.
     // imgui_threaded_rendering.h. See #8597). When != nullptr, core assumes the texture is
     // referenced by the queue.
-    ImTextureID TexID; // r    w   // Backend-specific texture identifier. Always use SetTexID() to modify! The
-                       // identifier
+    uint64_t TexID; // r    w   // Backend-specific texture identifier. Always use SetTexID() to modify! The
+                    // identifier
     // will stored in ImDrawCmd::GetTexID() and passed to backend's RenderDrawData function.
     ImTextureFormat Format{}; // w    r   // ImTextureFormat_RGBA32 (default) or ImTextureFormat_Alpha8
     int Width{};              // w    r   // Texture width
@@ -5361,7 +5328,7 @@ struct ImTextureData
     {
         memset((void *) this, 0, sizeof(*this));
         Status = ImTextureStatus_Destroyed;
-        TexID  = ImTextureID_Invalid;
+        TexID  = ImTexIdInvalid;
     }
     ~ImTextureData() { DestroyPixels(); }
     void Create(ImTextureFormat format, int w, int h);
@@ -5382,16 +5349,16 @@ struct ImTextureData
     {
         ImTextureRef tex_ref;
         tex_ref._TexData = this;
-        tex_ref._TexID   = ImTextureID_Invalid;
+        tex_ref._TexID   = ImTexIdInvalid;
         return tex_ref;
     }
-    [[nodiscard]] ImTextureID GetTexID() const { return TexID; }
+    [[nodiscard]] uint64_t GetTexID() const { return TexID; }
 
     // Called by Renderer backend
     // - Call SetTexID() and SetStatus() after honoring texture requests. Never modify TexID and Status directly!
     // - A backend may decide to destroy a texture that we did not request to destroy, which is fine (e.g. freeing
     // resources), but we immediately set the texture back in _WantCreate mode.
-    void SetTexID(ImTextureID tex_id) { TexID = tex_id; }
+    void SetTexID(uint64_t tex_id) { TexID = tex_id; }
     void SetStatus(ImTextureStatus status)
     {
         Status = status;
@@ -5582,7 +5549,7 @@ enum ImFontAtlasFlags_
 //  each ImTextureData instance.
 //  - Backend then set ImTextureData's TexID and BackendUserData.
 //  - Texture id are passed back to you during rendering to identify the texture. Read FAQ entry about
-//  ImTextureID/ImTextureRef for more details.
+//  uint64_t/ImTextureRef for more details.
 // Legacy path:
 //  - Call Build() + GetTexDataAsAlpha8() or GetTexDataAsRGBA32() to build and retrieve pixels data.
 //  - Call SetTexID(my_tex_id); and pass the pointer/identifier to your texture in a format natural to your graphics
@@ -5878,26 +5845,26 @@ struct ImFont
 };
 
 // This is provided for consistency (but we don't actually use this)
-inline ImTextureID ImTextureRef::GetTexID() const
+inline uint64_t ImTextureRef::GetTexID() const
 {
-    IM_ASSERT(!(_TexData != nullptr && _TexID != ImTextureID_Invalid));
+    IM_ASSERT(!(_TexData != nullptr && _TexID != ImTexIdInvalid));
     return _TexData ? _TexData->TexID : _TexID;
 }
 
 // Using an indirection to avoid patching ImDrawCmd after a SetTexID() call (but this could be an alternative
 // solution too)
-inline ImTextureID ImDrawCmd::GetTexID() const
+inline uint64_t ImDrawCmd::GetTexID() const
 {
-    // If you are getting this assert with ImTextureID_Invalid == 0 and your ImTextureID is used to store an index
+    // If you are getting this assert with ImTexIdInvalid == 0 and your uint64_t is used to store an index
     // or an offset:
-    // - You can add '#define ImTextureID_Invalid ((ImTextureID)-1)' in your imconfig.h file.
+    // - You can add '#define ImTexIdInvalid ((uint64_t)-1)' in your imconfig.h file.
     // If you are getting this assert with a renderer backend with support for ImGuiBackendFlags_RendererHasTextures
     // (1.92+):
     // - You must correctly iterate and handle ImTextureData requests stored in ImDrawData::Textures[]. See
     // docs/BACKENDS.md.
-    ImTextureID tex_id = TexRef._TexData ? TexRef._TexData->TexID : TexRef._TexID; // == TexRef.GetTexID() above.
+    uint64_t tex_id = TexRef._TexData ? TexRef._TexData->TexID : TexRef._TexID; // == TexRef.GetTexID() above.
     if (TexRef._TexData != nullptr)
-        IM_ASSERT(tex_id != ImTextureID_Invalid &&
+        IM_ASSERT(tex_id != ImTexIdInvalid &&
                   "ImDrawCmd is referring to ImTextureData that wasn't uploaded to graphics system. Backend must "
                   "call "
                   "ImTextureData::SetTexID() after handling ImTextureStatus_WantCreate request!");

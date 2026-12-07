@@ -1,6 +1,9 @@
 #include "Log.hpp"
 #include <iostream>
 
+#include <spdlog/sinks/basic_file_sink.h>
+#include <spdlog/sinks/stdout_color_sinks.h>
+
 namespace SF::Engine
 {
     std::shared_ptr<spdlog::logger> Log::s_Logger = nullptr;
@@ -28,7 +31,7 @@ namespace SF::Engine
             fileSink->set_pattern("[%Y-%m-%d %T.%e] [%l] %n: %v");
 
             // Create logger. Do NOT call s_Logger->set_pattern() or spdlog::set_pattern()
-            // afterwards: both overwrite the per-sink patterns above.
+            // afterward: both overwrite the per-sink patterns above.
             s_Logger = std::make_shared<spdlog::logger>(name, spdlog::sinks_init_list{consoleSink, fileSink});
             s_Logger->set_level(spdlog::level::info);
             s_Logger->flush_on(spdlog::level::info);

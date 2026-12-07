@@ -107,6 +107,7 @@ namespace SF::Engine
 
         virtual void Save()                                 = 0;
         virtual bool Load(std::span<const uint8_t> payload) = 0;
+        virtual bool Reload() { return false; };
 
         // Import settings live in <Asset><ImportSettings>. Override to persist per-type settings.
         virtual void SerializeImportSettings(XMLNode & /*node*/) const {}

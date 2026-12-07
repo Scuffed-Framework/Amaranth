@@ -1287,7 +1287,7 @@ bool ImGui::ScrollbarEx(const ImRect &bb_frame, IdType id, ImGuiAxis axis, int64
     return held;
 }
 
-// - Read about ImTextureID/ImTextureRef here:
+// - Read about uint64_t/ImTextureRef here:
 // https://github.com/ocornut/imgui/wiki/Image-Loading-and-Displaying-Examples
 // - 'uv0' and 'uv1' are texture coordinates. Read about them from the same link above.
 void ImGui::ImageWithBg(ImTextureRef tex_ref, const ::SF::Engine::Vec2 &image_size, const ::SF::Engine::Vec2 &uv0,

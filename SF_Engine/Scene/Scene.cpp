@@ -2,7 +2,7 @@
 #include <Gui/ImGui/ImGuiSFERenderpass.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/FrameGraph/Stage.hpp>
-#include <Rendering/Lighting/LightingTypes.hpp>
+#include <Rendering/Visuals/Lighting/LightingTypes.hpp>
 #include <Rendering/Mesh/MeshFactory.hpp>
 #include <Rendering/Renderer.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/AtmosphereSFERenderpass.hpp>

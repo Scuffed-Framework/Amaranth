@@ -3,8 +3,8 @@
 #include <Assets/AssetPipeline.hpp>
 #include <Math/BasicMath.hpp>
 #include <Math/Transform.hpp>
-#include <Rendering/Material/Material.hpp>
 #include <Rendering/Mesh/Mesh.hpp>
+#include <Rendering/Visuals/Material/Material.hpp>
 #include <cstdint>
 #include <memory>
 #include <span>

@@ -43,66 +43,130 @@ namespace SF::Engine
         }
     };
 
-    template<typename Base>
-    class ReferenceCountedObject : public Base
+    class ReferenceCountedObject
     {
     public:
-        template<typename... Args>
-        explicit ReferenceCountedObject(RefCounts *pCounts, Args &&...args) :
-            Base(std::forward<Args>(args)...), m_pCounts{pCounts}
-        {
-        }
+        explicit ReferenceCountedObject() : m_pCounts{nullptr} {}
 
-        ~ReferenceCountedObject() override = default;
+        virtual ~ReferenceCountedObject() = default;
 
-        RefCounts *GetRefCounts() const noexcept { return m_pCounts; }
+        RefCounts *GetReferenceCounts() const noexcept { return m_pCounts; }
 
-        int AddRef() override { return m_pCounts->strong.fetch_add(1, std::memory_order_relaxed) + 1; }
-        int Release() override { return m_pCounts->ReleaseStrong(); }
+        int AddReference() const { return m_pCounts->strong.fetch_add(1, std::memory_order_relaxed) + 1; }
+        int Release() const { return m_pCounts->ReleaseStrong(); }
 
-        int AddWeakRef() noexcept { return m_pCounts->weak.fetch_add(1, std::memory_order_relaxed) + 1; }
-        int ReleaseWeakRef() noexcept { return m_pCounts->ReleaseWeak(); }
+        int AddWeakReference() const noexcept { return m_pCounts->weak.fetch_add(1, std::memory_order_relaxed) + 1; }
+        int ReleaseWeakReference() const noexcept { return m_pCounts->ReleaseWeak(); }
 
-        int GetNumStrongRefs() const noexcept { return m_pCounts->strong.load(std::memory_order_relaxed); }
-        int GetNumWeakRefs() const noexcept { return m_pCounts->weak.load(std::memory_order_relaxed); }
+        int GetNumStrongReferences() const noexcept { return m_pCounts->strong.load(std::memory_order_relaxed); }
+        int GetNumWeakReferences() const noexcept { return m_pCounts->weak.load(std::memory_order_relaxed); }
 
     private:
         RefCounts *m_pCounts;
     };
 
-    namespace Detail
+    template<typename T>
+    class Ref
     {
-        template<typename T>
-        struct RCBlock // standard layout: &block == &block.counts
+    public:
+        Ref() : reference(nullptr) {}
+
+        Ref(T *in_reference) : reference(in_reference)
         {
-            RefCounts counts;
-            alignas(T) std::byte storage[sizeof(T)];
-
-            T *Object() noexcept { return std::launder(reinterpret_cast<T *>(storage)); }
-        };
-    } // namespace Detail
-
-    template<typename T, typename... Args>
-    T *MakeRC(Args &&...args)
-    {
-        using Block = Detail::RCBlock<T>;
-
-        void *pMem = mi_malloc_aligned(sizeof(Block), alignof(Block));
-        if (!pMem)
-            throw std::bad_alloc{};
-
-        Block *pBlock                = ::new (pMem) Block; // value-inits counts; storage left uninitialized
-        pBlock->counts.DestroyObject = [](RefCounts *c) noexcept { reinterpret_cast<Block *>(c)->Object()->~T(); };
-
-        try
-        {
-            return ::new (static_cast<void *>(pBlock->storage)) T(&pBlock->counts, std::forward<Args>(args)...);
-        } catch (...)
-        {
-            mi_free(pBlock); // counts is trivially destructible apart from atomics, nothing to run
-            throw;
+            if (reference)
+                reference->AddReference();
         }
-    }
 
-#define NEW_RC_OBJ(Type, ...) SF::Engine::MakeRC<Type>(__VA_ARGS__)
+        Ref(const Ref &copy) : reference(copy.reference)
+        {
+            if (reference)
+                reference->AddReference();
+        }
+
+        template<typename CopyT>
+        Ref(const Ref<CopyT> &copy)
+        {
+            reference = static_cast<T *>(copy.GetReference());
+            if (reference)
+                reference->AddReference();
+        }
+
+        Ref(Ref &&move) noexcept : reference(move.reference) { move.reference = nullptr; }
+
+        template<typename CopyT>
+        Ref(Ref<CopyT> &&move)
+        {
+            reference      = static_cast<T *>(move.GetReference());
+            move.reference = nullptr;
+        }
+
+        ~Ref()
+        {
+            if (reference)
+                reference->Release();
+        }
+
+        Ref &operator=(T *other)
+        {
+            if (reference != other)
+            {
+                if (other)
+                    other->AddReference();
+                if (reference)
+                    reference->Release();
+
+                reference = other;
+            }
+            return *this;
+        }
+
+
+        Ref &operator=(const Ref<T> &other) { return *this = other.reference; }
+
+        template<typename OtherT>
+        Ref &operator=(const Ref<OtherT> &other)
+        {
+            return *this = other.reference;
+        }
+
+        Ref &operator=(Ref &&other) noexcept
+        {
+            if (this != &other)
+            {
+                if (reference)
+                    reference->Release();
+                reference       = other.reference;
+                other.reference = nullptr;
+            }
+            return *this;
+        }
+
+        template<typename OtherT>
+        Ref &operator=(Ref<OtherT> &&other)
+        {
+            if (this != &other)
+            {
+                if (reference)
+                    reference->Release();
+                reference       = other.reference;
+                other.reference = nullptr;
+            }
+            return *this;
+        }
+
+        operator bool() const { return reference != nullptr; }
+        T *operator->() const { return reference; }
+        operator T *() const { return reference; }
+        T &operator*() const { return *reference; }
+
+        T *GetReference() const { return reference; }
+
+        bool operator==(const Ref<T> &other) const { return reference == other.reference; }
+        bool operator==(T *other) const { return reference == other; }
+
+    private:
+        template<class OtherT>
+        friend class Ref;
+        T *reference;
+    };
 } // namespace SF::Engine

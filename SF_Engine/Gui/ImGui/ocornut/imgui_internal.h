@@ -5678,7 +5678,7 @@ namespace ImGui
     bool DebugBreakButton(const char *label, const char *description_of_location);
     void DebugBreakButtonTooltip(bool keyboard_only, const char *description_of_location);
     void ShowFontAtlas(ImFontAtlas *atlas);
-    uint64_t DebugTextureIDToU64(ImTextureID tex_id);
+    uint64_t DebugTextureIDToU64(uint64_t tex_id);
     void DebugHookIdInfo(IdType id, ImGuiDataType data_type, const void *data_id, const void *data_id_end);
     void DebugNodeColumns(ImGuiOldColumns *columns);
     void DebugNodeDockNode(ImGuiDockNode *node, const char *label);

@@ -15,7 +15,7 @@ namespace SF::Engine
     namespace
     {
         constexpr float kIcon = 16.0f;
-        ImTextureID Tex(const Image2d &img) { return img.GetTexID(); }
+        uint64_t Tex(const Image2d &img) { return img.GetTexID(); }
 
         void Icon(const Image2d &img) { ImGui::Image(Tex(img), Vec2(kIcon, kIcon), Vec2(0, 0), Vec2(1, 1)); }
 

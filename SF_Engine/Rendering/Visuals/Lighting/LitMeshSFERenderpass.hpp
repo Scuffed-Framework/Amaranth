@@ -2,12 +2,12 @@
 
 #include <Math/BasicMath.hpp>
 #include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/Material/Material.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
-#include <Rendering/Mesh/MeshFactory.hpp>
 #include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
+#include <Rendering/Visuals/Material/Material.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
+#include <Rendering/Visuals/Mesh/MeshFactory.hpp>
 #include <memory>
 #include <vector>
 #include "LightManager.hpp"

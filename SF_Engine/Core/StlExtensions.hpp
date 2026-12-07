@@ -271,4 +271,11 @@ namespace SF::Engine
             return 10 + (c - 'A');
         return 0; // Invalid, but we can't throw in constexpr
     }
+
+    template<typename T>
+        requires std::is_enum_v<T>
+    [[nodiscard]] constexpr bool HasFlag(T value, T flag)
+    {
+        return (value & flag) == flag;
+    }
 } // namespace SF::Engine

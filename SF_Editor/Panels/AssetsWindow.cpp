@@ -890,7 +890,7 @@ namespace SF::Engine
                            nullptr};
 
         Vec2 texSize{};
-        if (ImTextureID tex = 0; m_showThumbnails && ResolveThumbnail(asset, tex, texSize))
+        if (uint64_t tex = 0; m_showThumbnails && ResolveThumbnail(asset, tex, texSize))
         {
             card.thumbTex  = tex;
             card.thumbSize = texSize;
@@ -946,7 +946,7 @@ namespace SF::Engine
     }
 
     // Resolves an image asset to a ready-to-draw texture (loading it from its source on first use).
-    bool AssetBrowser::ResolveThumbnail(const std::shared_ptr<AssetBase> &asset, ImTextureID &texture, Vec2 &size)
+    bool AssetBrowser::ResolveThumbnail(const std::shared_ptr<AssetBase> &asset, uint64_t &texture, Vec2 &size)
     {
         bool ok = false;
         VisitImageAsset(asset,
@@ -974,7 +974,7 @@ namespace SF::Engine
     // Draws the texture preview if the asset is an image with a ready preview. True if something was drawn.
     bool AssetBrowser::TryDrawThumbnail(const std::shared_ptr<AssetBase> &asset, Vec2 box)
     {
-        ImTextureID texture = 0;
+        uint64_t texture = 0;
         Vec2 size{};
         if (!ResolveThumbnail(asset, texture, size))
             return false;

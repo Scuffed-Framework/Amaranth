@@ -2,13 +2,13 @@
 
 #include <Gui/ImGui/UIRegistry.hpp>
 #include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/Lighting/LightManager.hpp>
 #include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/RHI/Memory/UniformBuffer.hpp>
 #include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
 #include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
 #include <Rendering/Visuals/HiZ/HiZSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/LightManager.hpp>
 #include <Rendering/Visuals/ReflectionProbe/ReflectionProbeSFERenderpass.hpp>
 
 #include <Math/BasicMath.hpp>
