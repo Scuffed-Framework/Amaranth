@@ -3,7 +3,7 @@
 #include <tiny_obj_loader.h>
 
 #include <LowLevel/FileSystem/File.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <iostream>
 #include <sstream>
 #include <unordered_map>

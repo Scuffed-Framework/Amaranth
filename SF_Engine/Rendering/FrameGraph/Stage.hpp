@@ -1,11 +1,11 @@
 #pragma once
 
+#include <Math/Vector.hpp>
+#include <Rendering/RHI/Renderpass/FrameBuffer.hpp>
+#include <Rendering/RHI/Renderpass/RhiRenderpass.hpp>
+#include <Rendering/RHI/Renderpass/RhiSwapchain.hpp>
+#include <Rendering/Visuals/Material/Color/Color.hpp>
 #include <map>
-#include "../Material/Color/Color.hpp"
-#include "../RHI/Renderpass/FrameBuffer.hpp"
-#include "../RHI/Renderpass/RhiRenderpass.hpp"
-#include "../RHI/Renderpass/RhiSwapchain.hpp"
-#include "Math/Vector.hpp"
 
 namespace SF::Engine
 {

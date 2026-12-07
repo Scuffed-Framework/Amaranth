@@ -3,7 +3,7 @@
 #include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/FrameGraph/Stage.hpp>
 #include <Rendering/Visuals/Lighting/LightingTypes.hpp>
-#include <Rendering/Mesh/MeshFactory.hpp>
+#include <Rendering/Visuals/Mesh/MeshFactory.hpp>
 #include <Rendering/Renderer.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/AtmosphereSFERenderpass.hpp>
 

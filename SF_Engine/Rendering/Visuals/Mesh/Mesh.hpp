@@ -8,9 +8,9 @@
 #include <EntityComponentSystem/Component.hpp>
 #include <LowLevel/Reflection/RTTI/SerializeContext.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
-#include <Rendering/Mesh/Vertex.hpp>
 #include <Rendering/RHI/Commands/CommandBuffer.hpp>
 #include <Rendering/RHI/Memory/Buffer.hpp>
+#include <Rendering/Visuals/Mesh/Vertex.hpp>
 #include <Scene/SceneSerialization.hpp>
 #include <span>
 
