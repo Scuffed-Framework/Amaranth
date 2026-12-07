@@ -1,11 +1,11 @@
 #pragma once
+#include <Core/RegistryBase.hpp>
+#include <concepts>
 #include <functional>
 #include <memory>
 #include <typeindex>
 #include <unordered_map>
 #include <vector>
-#include <UtilityClasses/RegistryBase.hpp>
-#include <concepts>
 
 struct ImGuiWindow;
 
@@ -20,7 +20,7 @@ namespace SF::Engine
         using Handle = std::size_t;
 
         // Register a window class; safe against duplicate calls
-        template <typename T>
+        template<typename T>
         Handle Register()
         {
             static_assert(std::derived_from<T, ::ImGuiWindow>, "T must derive from ImGuiWindow");
@@ -30,9 +30,8 @@ namespace SF::Engine
             if (auto it = typeHandles_.find(id); it != typeHandles_.end())
                 return it->second;
 
-            auto window = std::make_shared<T>();
-            Handle handle = Register([window]()
-                                     { window->Draw(); });
+            auto window   = std::make_shared<T>();
+            Handle handle = Register([window]() { window->Draw(); });
             typeHandles_.emplace(id, handle);
             return handle;
         }

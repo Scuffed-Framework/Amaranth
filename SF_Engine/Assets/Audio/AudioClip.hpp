@@ -3,7 +3,7 @@
 #include <EntityComponentSystem/Component.hpp>
 #include <EntityComponentSystem/Entity.hpp>
 #include <Math/Transform.hpp>
-#include <Math/Vectors/Vector.hpp>
+#include <Math/Vector.hpp>
 #include <memory>
 #include "Audio.hpp"
 #include "SoundBuffer.hpp"
@@ -37,12 +37,12 @@ namespace SF::Engine
                     ->Field("Pitch", &AudioClip::pitch);
             return true;
         }
-        inline static const bool Registered = Register("audioClip");
+        inline static const bool Registered = (Register("Audio Clip"), Reflect());
 
     public:
         AudioClip() = default;
-        explicit AudioClip(const DataInput &input, const Audio::Type &type = Audio::Type::General, bool begin = false,
-                           bool loop = false, float gain = 1.0f, float pitch = 1.0f);
+        explicit AudioClip(const InputDataVariant &input, const Audio::Type &type = Audio::Type::General,
+                           bool begin = false, bool loop = false, float gain = 1.0f, float pitch = 1.0f);
 
         explicit AudioClip(std::shared_ptr<SoundBuffer> buffer, const Audio::Type &type = Audio::Type::General,
                            bool begin = false, bool loop = false, float gain = 1.0f, float pitch = 1.0f);
@@ -85,6 +85,28 @@ namespace SF::Engine
         float gain       = 1.0f;
         float pitch      = 1.0f;
         float length{};
+
+        void Serialize(XMLNode &node) const override
+        {
+            Component::Serialize(node);
+            auto clip = node.AddChild("Audioclip");
+            SerializeVec3(clip, "position", position);
+            SerializeVec3(clip, "direction", direction);
+            SerializeVec3(clip, "velocity", velocity);
+            clip.SetAttribute("gain", gain);
+            clip.SetAttribute("pitch", pitch);
+        }
+
+        void Deserialize(const XMLNode &node) override
+        {
+            Component::Deserialize(node);
+            const auto clip = node.GetChild("Audioclip");
+            DeserializeVec3(clip, "position", position);
+            DeserializeVec3(clip, "direction", direction);
+            DeserializeVec3(clip, "velocity", velocity);
+            clip.GetAttribute("gain", gain);
+            clip.GetAttribute("pitch", pitch);
+        }
     };
 
     class AudioClipSystem

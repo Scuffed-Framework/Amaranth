@@ -1,9 +1,12 @@
 #include "AssetPipeline.hpp"
 
 #include <Assets/Audio/AudioAsset.hpp>
+#include <Assets/Materials/MaterialAsset.hpp>
 #include <Assets/Models/MeshAsset.hpp>
 #include <Engine/Log/Log.hpp>
 #include <Engine/Project/Project.hpp>
+#include <Gui/DnD.hpp>
+#include <Gui/ImGui/IconHeaders/IconMaterialDesign.hpp>
 #include <LowLevel/FileSystem/File.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
@@ -12,22 +15,27 @@
 
 namespace SF::Engine
 {
-    std::unordered_map<std::string, AssetFactoryFn> &AssetController::Factories()
+    const AssetClassInfo &AssetBase::GetAssetClass() const
     {
-        static std::unordered_map<std::string, AssetFactoryFn> factories;
-        return factories;
+        if (const AssetClassInfo *info = AssetClassRegistry::Get().Find(RTTI_GetTypeName()))
+            return *info;
+
+        // A class nobody registered (e.g. ImageAsset<Image3d>): still shows up, just generically.
+        static const AssetClassInfo fallback = []
+        {
+            AssetClassInfo i;
+            i.typeName = "Asset";
+            return i;
+        }();
+        return fallback;
     }
 
     void AssetController::RegisterFactory(const std::string &rttiTypeName, AssetFactoryFn factory)
     {
-        auto &factories = Factories();
-        if (factories.contains(rttiTypeName))
-        {
-            Log::Error("AssetController: factory for '{}' registered more than once; ignoring duplicate.",
-                       rttiTypeName);
-            return;
-        }
-        factories.emplace(rttiTypeName, std::move(factory));
+        AssetClassInfo info;
+        info.typeName = rttiTypeName;
+        info.create   = std::move(factory);
+        AssetClassRegistry::Get().Register(std::move(info));
     }
 
     void AssetController::RegisterBuiltinFactories()
@@ -37,10 +45,23 @@ namespace SF::Engine
             return;
         registered = true;
 
-        // Temporaries: constructing an AssetRegistrar is what registers the factory.
-        (void) AssetRegistrar<MeshAsset>{};
-        (void) AssetRegistrar<AudioAsset>{};
-        (void) AssetRegistrar<ImageAsset<Image2d>>{};
+        // Temporaries: constructing an AssetRegistrar is what registers the class.
+        (void) AssetRegistrar<MeshAsset>{{.displayName = "Mesh",
+                                          .accent      = {0.35f, 0.62f, 0.95f, 1.0f},
+                                          .glyph       = ICON_MD_3D_ROTATION}};
+        (void) AssetRegistrar<MaterialAsset>{{.displayName = "Material",
+                                              .accent      = {0.35f, 0.80f, 0.40f, 1.0f},
+                                              .glyph       = ICON_MD_PALETTE}};
+        (void) AssetRegistrar<AudioAsset>{{.displayName = "Audio",
+                                           .accent      = {1.00f, 0.72f, 0.12f, 1.0f},
+                                           .glyph       = ICON_MD_AUDIO_FILE}};
+        (void) AssetRegistrar<ImageAsset<Image2d>>{{.displayName = "Texture",
+                                                    .accent      = {0.89f, 0.34f, 0.34f, 1.0f},
+                                                    .glyph       = ICON_MD_IMAGE}};
+
+        // Inspector: an AssetRef<T> field is a drop target for assets of class T.
+        RegisterAssetRefDrawer<MaterialAsset>();
+        RegisterAssetRefDrawer<ImageAsset<Image2d>>();
     }
 
     bool AssetController::Initialize()
@@ -71,17 +92,16 @@ namespace SF::Engine
         std::string concreteType;
         assetNode.GetAttribute("ConcreteType", concreteType);
 
-        const auto &factories = Factories();
-        auto factoryIt        = factories.find(concreteType);
-        if (factoryIt == factories.end())
+        const AssetClassInfo *assetClass = AssetClassRegistry::Get().Find(concreteType);
+        if (!assetClass || !assetClass->create)
         {
             std::string name;
             assetNode.GetAttribute("Name", name);
-            Log::Error("AssetController: no factory for type '{}' (asset '{}'); skipping.", concreteType, name);
+            Log::Error("AssetController: no asset class '{}' registered (asset '{}'); skipping.", concreteType, name);
             return false;
         }
 
-        std::shared_ptr<AssetBase> asset = factoryIt->second();
+        std::shared_ptr<AssetBase> asset = assetClass->create();
 
         // "Foo.shader.meta" -> "Foo.shader" (only the trailing .meta is stripped)
         std::filesystem::path assetDataPath = metaPath;
@@ -89,6 +109,13 @@ namespace SF::Engine
 
         asset->assetPath = assetDataPath;
         asset->Deserialize(metaRoot);
+
+        // Assets whose data is their file (.material) read it now. This reuses the shared XMLModule document, so
+        // it has to come after the last use of metaRoot / assetNode above.
+        if (!asset->LoadSourceData())
+        {
+            Log::Warning("AssetController: '{}' loaded without its data (see above).", assetDataPath.string());
+        }
 
         // A copied/duplicated .meta carries the original's UUID. Give the copy its own identity.
         if (auto clash = FindByUUID(asset->uuid); clash && clash->assetPath != asset->assetPath)

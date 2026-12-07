@@ -1,34 +1,86 @@
 #pragma once
 
+#include <Core/UUID.hpp>
 #include <Engine/Log/Log.hpp>
 #include <Engine/Module.hpp>
 #include <LowLevel/Reflection/RTTI/RTTICast.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
-#include <UtilityClasses/UUID.hpp>
+#include <array>
 #include <filesystem>
+#include <functional>
+#include <memory>
 #include <span>
+#include <string>
+#include <string_view>
+#include <unordered_map>
 #include <vector>
 
 namespace SF::Engine
 {
+    class AssetBase;
+    using AssetFactoryFn = std::function<std::shared_ptr<AssetBase>()>;
 
-    enum class AssetType // scoped enum avoids name collisions
+    // What the editor needs to know about an asset *class* (Unreal-style: the class is the type, there is no
+    // AssetType enum). Filled in at registration, looked up through AssetBase::GetAssetClass().
+    struct AssetClassDesc
     {
-        Mesh,
-        Texture,
-        Shader,
-        LuaScript, // Lua
-        CppCode,   // we should be able to run C++ code like in unreal
-        VFX,
-        Audio,
-        SkeletalAnimation,
-        Scene,
-        TemplateAsset,
-        ConfigFile,
-        Font,
-        Material,
-        Library, // Dll(...so, dylib...), or rsc file
-        AnimationStateMachine
+        std::string displayName = "Asset";                      // "Material", "Mesh", ... shown in the browser
+        std::array<float, 4> accent{0.60f, 0.60f, 0.60f, 1.0f}; // type colour bar on browser cards
+        const char *glyph = nullptr;                            // icon-font glyph (UTF-8), null = generic file
+    };
+
+    struct AssetClassInfo : AssetClassDesc
+    {
+        std::string typeName; // T::RTTI_TypeName(); also what "ConcreteType" holds in a .meta file
+        AssetFactoryFn create;
+    };
+
+    // Every concrete asset class, registered once. Replaces the old AssetType enum + the factory map.
+    //   - AssetRegistrar<MyAsset>{AssetClassDesc{...}} adds a class.
+    //   - Filtering / icons / "what is this asset" go through the class (GetAssetClass(), IsAsset<T>()),
+    //     never through a numeric type.
+    class AssetClassRegistry
+    {
+    public:
+        static AssetClassRegistry &Get()
+        {
+            static AssetClassRegistry instance;
+            return instance;
+        }
+
+        bool Register(AssetClassInfo info)
+        {
+            if (byName_.contains(info.typeName))
+            {
+                Log::Error("AssetClassRegistry: '{}' registered more than once; ignoring duplicate.", info.typeName);
+                return false;
+            }
+            classes_.push_back(std::make_unique<AssetClassInfo>(std::move(info)));
+            const AssetClassInfo *ptr = classes_.back().get();
+            byName_.emplace(ptr->typeName, ptr);
+            ordered_.push_back(ptr);
+            return true;
+        }
+
+        [[nodiscard]] const AssetClassInfo *Find(std::string_view typeName) const
+        {
+            const auto it = byName_.find(std::string(typeName));
+            return it != byName_.end() ? it->second : nullptr;
+        }
+
+        template<typename T>
+        [[nodiscard]] const AssetClassInfo *Find() const
+        {
+            return Find(std::string_view(T::RTTI_TypeName()));
+        }
+
+        // In registration order.
+        [[nodiscard]] const std::vector<const AssetClassInfo *> &All() const { return ordered_; }
+
+    private:
+        std::vector<std::unique_ptr<AssetClassInfo>> classes_;
+        std::vector<const AssetClassInfo *> ordered_;
+        std::unordered_map<std::string, const AssetClassInfo *> byName_;
     };
 
     // The editor-side half of the Asset-Resource-Protocol (see Assets/AssetAndResourceProtocol).
@@ -42,7 +94,6 @@ namespace SF::Engine
         // The source file this asset was imported from (it sits next to its .meta). Empty for procedural assets.
         std::filesystem::path assetPath;
         std::string name;
-        AssetType type;
         UUID uuid = UUID::Generate(); // stable asset ID: scenes reference assets by this, never by path
 
         int schemaVersion   = kSchemaVersion;
@@ -56,6 +107,7 @@ namespace SF::Engine
 
         virtual void Save()                                 = 0;
         virtual bool Load(std::span<const uint8_t> payload) = 0;
+        virtual bool Reload() { return false; };
 
         // Import settings live in <Asset><ImportSettings>. Override to persist per-type settings.
         virtual void SerializeImportSettings(XMLNode & /*node*/) const {}
@@ -65,11 +117,19 @@ namespace SF::Engine
         // Idempotent and cheap once loaded. Returns false if the source is missing or unreadable.
         virtual bool EnsureLoaded() { return true; }
 
+        // For assets whose data *is* their file (a .material, say): read that file into the asset. Called by
+        // AssetController right after the .meta is parsed. Assets with an external source (models, images,
+        // audio) leave this alone and build their runtime data in EnsureLoaded() instead.
+        virtual bool LoadSourceData() { return true; }
+
+        // The registered class of this asset (display name, accent colour, icon). Never null-ish: an
+        // unregistered class gets a generic entry.
+        [[nodiscard]] const AssetClassInfo &GetAssetClass() const;
+
         void Serialize(XMLNode &node) const override
         {
             XMLNode asset = node.AddChild("Asset");
             asset.SetAttribute("Name", name);
-            asset.SetAttribute("Type", static_cast<int>(type));
             asset.SetAttribute(std::string("UUID"), uuid.ToString());
             asset.SetAttribute("ConcreteType", std::string(RTTI_GetTypeName()));
             asset.SetAttribute("Schema", schemaVersion);
@@ -96,11 +156,9 @@ namespace SF::Engine
 
         void Deserialize(const XMLNode &node) override
         {
+            // (Older .meta files also carry a numeric "Type" attribute. It is ignored: "ConcreteType" is the type.)
             const XMLNode asset = node.GetChild("Asset");
             asset.GetAttribute("Name", name);
-            int rawType{};
-            asset.GetAttribute("Type", rawType);
-            type = static_cast<AssetType>(rawType);
             uuid = UUID::FromString(asset.GetAttribute(std::string(std::string("UUID"))));
 
             // Everything below is optional so meta files written before the ARP fields existed still load.
@@ -151,6 +209,13 @@ namespace SF::Engine
         }
     };
 
+    // True if `asset` is a T (or derives from it). The class is the type: this replaces `asset->type == X`.
+    template<typename T>
+    [[nodiscard]] bool IsAsset(const std::shared_ptr<AssetBase> &asset)
+    {
+        return asset && ::SF::Reflection::rtti_pointer_cast<T>(asset) != nullptr;
+    }
+
     // Typed leaf that only adds the actual payload
     template<typename T>
     class Asset : public AssetBase
@@ -166,12 +231,13 @@ namespace SF::Engine
         }
     };
 
-    using AssetFactoryFn = std::function<std::shared_ptr<AssetBase>()>;
-
+    // TODO: LoadResourceFiles()
     class AssetController : public ModuleRegistrar<AssetController>
     {
         friend class ModuleRegistrar<AssetController>;
         REGISTER_MODULE(AssetController, Module::Stage::Normal);
+
+        SF_RTTI(AssetController, Module)
 
     public:
         void Update() override {}
@@ -179,9 +245,11 @@ namespace SF::Engine
         void ProjectLoaded();
         void Shutdown() override { assets_.clear(); }
 
+        // Kept for callers that only have a factory: registers a class with a default description.
+        // Prefer AssetRegistrar<T>{AssetClassDesc{...}}.
         static void RegisterFactory(const std::string &rttiTypeName, AssetFactoryFn factory);
 
-        // Registers MeshAsset / AudioAsset / ImageAsset<...> explicitly. Static-registrar objects in
+        // Registers MeshAsset / MaterialAsset / AudioAsset / ImageAsset<...> explicitly. Static-registrar objects in
         // otherwise-unreferenced .cpp files get dropped when SF_Engine is linked as a static library,
         // so the importable types are not left to static initialisation.
         static void RegisterBuiltinFactories();
@@ -193,6 +261,13 @@ namespace SF::Engine
         [[nodiscard]] std::shared_ptr<AssetBase> FindByName(std::string_view name) const;
         // Matches on the source file (assetPath), tolerant of different spellings of the same path.
         [[nodiscard]] std::shared_ptr<AssetBase> FindByPath(const std::filesystem::path &path) const;
+
+        // FindByUUID that also checks the class: null if the asset is missing or isn't a T.
+        template<typename T>
+        [[nodiscard]] std::shared_ptr<T> Find(const UUID &guid) const
+        {
+            return ::SF::Reflection::rtti_pointer_cast<T>(FindByUUID(guid));
+        }
 
         // Adds an already-constructed asset (e.g. freshly imported) to the live asset list.
         void AddAsset(std::shared_ptr<AssetBase> asset);
@@ -226,7 +301,6 @@ namespace SF::Engine
 
     private:
         bool LoadMetaFile(const std::filesystem::path &metaPath);
-        static std::unordered_map<std::string, AssetFactoryFn> &Factories();
     };
 
     template<typename T>
@@ -235,9 +309,13 @@ namespace SF::Engine
         static_assert(std::is_base_of_v<AssetBase, T>, "AssetRegistrar<T> requires T to derive from AssetBase "
                                                        "(this includes Asset<Payload> and ImageAsset<TImage> leaves)");
 
-        explicit AssetRegistrar()
+        explicit AssetRegistrar(AssetClassDesc desc = {})
         {
-            AssetController::RegisterFactory(T::RTTI_TypeName(), [] { return std::make_shared<T>(); });
+            AssetClassInfo info;
+            static_cast<AssetClassDesc &>(info) = std::move(desc);
+            info.typeName                       = std::string(T::RTTI_TypeName());
+            info.create                         = [] { return std::make_shared<T>(); };
+            AssetClassRegistry::Get().Register(std::move(info));
         }
     };
 } // namespace SF::Engine

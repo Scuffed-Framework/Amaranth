@@ -11,13 +11,14 @@ namespace SF::Engine
                                bool anisotropic, bool mipmap) :
         Image(filter, addressMode, VK_SAMPLE_COUNT_1_BIT, layout,
               usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-              format, 1, arrayLayers, {extent.x, extent.y, 1}),
-        anisotropic(anisotropic), mipmap(mipmap)
+              format, 1, arrayLayers, {extent.x, extent.y, 1})
     {
         if (this->extent.x == 0 || this->extent.y == 0)
         {
             return;
         }
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
 
         mipLevels = mipmap ? GetMipLevels(this->extent) : 1;
 
@@ -36,13 +37,14 @@ namespace SF::Engine
                                VkSamplerAddressMode addressMode, bool anisotropic, bool mipmap) :
         Image(filter, addressMode, VK_SAMPLE_COUNT_1_BIT, layout,
               usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-              format, 1, arrayLayers, {bitmap->GetSize().x, bitmap->GetSize().y, 1}),
-        anisotropic(anisotropic), mipmap(mipmap)
+              format, 1, arrayLayers, {bitmap->GetSize().x, bitmap->GetSize().y, 1})
     {
         if (extent.x == 0 || extent.y == 0)
         {
             return;
         }
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
 
         mipLevels = mipmap ? GetMipLevels(extent) : 1;
 

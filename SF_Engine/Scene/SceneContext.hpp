@@ -1,6 +1,6 @@
 #pragma once
+#include <Core/UUID.hpp>
 #include "Scene.hpp"
-#include <UtilityClasses/UUID.hpp>
 #include "SceneRenderer.hpp"
 
 namespace SF::Engine
@@ -27,7 +27,7 @@ namespace SF::Engine
         UUID id = UUID::Generate();
 
         // Runtime state
-        bool isPaused = false;
+        bool isPaused      = false;
         bool isInitialized = false;
 
         // For PIE/debugging
@@ -41,6 +41,6 @@ namespace SF::Engine
 
         // Time values (per world!)
         float deltaTime = 0.f;
-        float elapsed = 0.f;
+        float elapsed   = 0.f;
     };
 }

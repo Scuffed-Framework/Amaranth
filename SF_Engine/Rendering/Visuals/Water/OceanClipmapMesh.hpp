@@ -1,8 +1,8 @@
 #pragma once
 
 #include <Math/BasicMath.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
 #include <Rendering/RHI/Memory/Buffer.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <memory>
 #include <vector>
 

@@ -2,9 +2,8 @@
 #include <Gui/ImGui/ImGuiSFERenderpass.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/FrameGraph/Stage.hpp>
-#include <Rendering/Lighting/Lighting.hpp>
-#include <Rendering/Lighting/LightingTypes.hpp>
-#include <Rendering/Mesh/MeshFactory.hpp>
+#include <Rendering/Visuals/Lighting/LightingTypes.hpp>
+#include <Rendering/Visuals/Mesh/MeshFactory.hpp>
 #include <Rendering/Renderer.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/AtmosphereSFERenderpass.hpp>
 
@@ -15,6 +14,7 @@
 #include <chrono>
 #include <filesystem>
 #include <functional>
+#include <ranges>
 #include <string>
 
 #include <Assets/Audio/AudioAsset.hpp>
@@ -32,6 +32,100 @@
 
 namespace SF::Engine
 {
+    // Entity <-> XML
+    //
+    // An entity is serialized as its name / active flag / tags plus every component, each one tagged with its
+    // registered type name (Component::Create(name) rebuilds it on load). Nothing here knows about specific
+    // component types, so new components persist without touching the scene.
+    namespace
+    {
+        constexpr const char *kEntityNode    = "Entity";
+        constexpr const char *kComponentNode = "Comp";
+        // "ctype", not "type": Light::Serialize writes its own "type" attribute onto the same node.
+        constexpr const char *kComponentType = "ctype";
+
+        void SerializeEntity(const Entity &e, XMLNode &node)
+        {
+            node.SetAttribute("name", e.GetName());
+            node.SetAttribute("active", e.IsActive());
+
+            if (!e.tags.empty())
+            {
+                XMLNode tags = node.AddChild("Tags");
+                for (const auto &tag: e.tags)
+                {
+                    XMLNode t = tags.AddChild("Tag");
+                    t.SetAttribute("value", tag);
+                }
+            }
+
+            // components is an unordered_map; sort by type name so saves are stable / diffable.
+            std::vector<const Component *> comps;
+            comps.reserve(e.components.size());
+            for (const auto &c: e.components | std::views::values)
+                if (c && !c->IsRemoved())
+                    comps.push_back(c.get());
+            std::ranges::sort(comps, [](const Component *a, const Component *b)
+                              { return a->GetTypeName() < b->GetTypeName(); });
+
+            for (const Component *c: comps)
+            {
+                XMLNode cn = node.AddChild(kComponentNode);
+                cn.SetAttribute(kComponentType, std::string(c->GetTypeName()));
+                c->Serialize(cn);
+            }
+        }
+
+        Component *FindComponent(Entity &e, std::string_view typeName)
+        {
+            for (auto &c: e.components | std::views::values)
+                if (c && c->GetTypeName() == typeName)
+                    return c.get();
+            return nullptr;
+        }
+
+        void DeserializeEntity(Entity &e, const XMLNode &node)
+        {
+            bool active = true;
+            node.GetAttribute("active", active);
+            e.SetActive(active);
+
+            if (XMLNode tags = node.GetChild("Tags"); tags.IsValid())
+            {
+                for (XMLNode t: tags.GetChildren("Tag"))
+                {
+                    std::string value;
+                    t.GetAttribute("value", value);
+                    if (!value.empty())
+                        e.tags.push_back(std::move(value));
+                }
+            }
+
+            for (XMLNode cn: node.GetChildren(kComponentNode))
+            {
+                std::string type;
+                cn.GetAttribute(kComponentType, type);
+                if (type.empty())
+                    continue;
+
+                // Transform already exists on every entity; anything else is created from the factory.
+                Component *comp = FindComponent(e, type);
+                if (!comp)
+                {
+                    if (!Component::IsRegistered(type))
+                    {
+                        Log::Warning("Scene: entity '{}' has unknown component '{}', skipped.", e.GetName(), type);
+                        continue;
+                    }
+                    comp = e.AddComponent(Component::Create(type));
+                    if (!comp)
+                        continue;
+                }
+                comp->Deserialize(cn);
+            }
+        }
+    } // namespace
+
     Scene::Scene(std::unique_ptr<CameraController> &&cameraController, std::string name, const SceneRendererConfig &cfg,
                  bool populateDefaults) :
         rendererCfg_(cfg), cameraController_(std::move(cameraController)), name(std::move(name))
@@ -42,73 +136,64 @@ namespace SF::Engine
         lastFrameTime_ = std::chrono::steady_clock::now();
     }
 
-    void Scene::ResolveBuiltinMesh(SceneObject *obj)
+    void Scene::ResolveMesh(Mesh &mesh)
     {
-        if (!obj)
+        if (mesh.gpu)
             return;
 
-        if (!obj->mesh && !obj->meshSourcePath.empty())
+        const std::string owner = mesh.GetOwner() ? mesh.GetOwner()->GetName() : std::string("<detached>");
+
+        // Imported mesh: asset UUID + node index.
+        if (!mesh.ID.IsNull() && mesh.assetNode >= 0)
         {
-            if (obj->meshSourcePath == "__cube__")
-                obj->mesh = MeshFactory::CreateCube();
-            else if (obj->meshSourcePath == "__sphere__")
-                obj->mesh = MeshFactory::CreateSphere();
-            else if (obj->meshSourcePath == "__quad__")
-                obj->mesh = MeshFactory::CreateQuad();
-        }
-
-        // Imported assets are referenced by UUID (meshAsset / albedoAsset / audioAsset).
-        ResolveAssetRefs(obj);
-    }
-
-    void Scene::ResolveAssetRefs(SceneObject *obj)
-    {
-        auto *assets = AssetController::Get();
-        if (!obj || !assets)
-            return;
-
-        if (!obj->mesh && !obj->meshAsset.IsNull())
-        {
-            auto meshAsset = ::SF::Reflection::rtti_pointer_cast<MeshAsset>(assets->FindByUUID(obj->meshAsset));
-            if (!meshAsset)
+            auto *assets = AssetController::Get();
+            auto asset   = assets ? ::SF::Reflection::rtti_pointer_cast<MeshAsset>(assets->FindByUUID(mesh.ID))
+                                  : std::shared_ptr<MeshAsset>{};
+            if (!asset)
             {
-                Log::Warning("Scene: object '{}' references mesh asset {} which is not in the project.", obj->GetName(),
-                             obj->meshAsset.ToString());
-            } else if (meshAsset->EnsureLoaded() && obj->meshPart >= 0 &&
-                       static_cast<size_t>(obj->meshPart) < meshAsset->parts.size())
-            {
-                obj->mesh = meshAsset->parts[static_cast<size_t>(obj->meshPart)].mesh;
-            } else
-            {
-                Log::Warning("Scene: object '{}': mesh asset '{}' failed to load or has no part {}.", obj->GetName(),
-                             meshAsset->name, obj->meshPart);
+                Log::Warning("Scene: '{}' references mesh asset {} which is not in the project.", owner,
+                             mesh.ID.ToString());
+                return;
             }
+            if (!asset->EnsureLoaded())
+            {
+                Log::Warning("Scene: '{}': mesh asset '{}' failed to load.", owner, asset->name);
+                return;
+            }
+
+            const auto *node = asset->GetNode(mesh.assetNode);
+            if (!node || !node->mesh)
+            {
+                Log::Warning("Scene: '{}': mesh asset '{}' has no mesh at node {}.", owner, asset->name,
+                             mesh.assetNode);
+                return;
+            }
+            mesh.gpu = node->mesh;
+            return;
         }
 
-        if (!obj->albedoAsset.IsNull())
-        {
-            auto image = ::SF::Reflection::rtti_pointer_cast<ImageAsset<Image2d>>(assets->FindByUUID(obj->albedoAsset));
-            auto *mat  = obj->GetComponent<MeshMaterial>();
-            if (image && mat && image->EnsureLoaded())
-                mat->albedo = image->texture; // replaces the unloaded placeholder MeshMaterial::Deserialize makes
-            else
-                Log::Warning("Scene: object '{}': texture asset {} could not be resolved.", obj->GetName(),
-                             obj->albedoAsset.ToString());
-        }
+        // Builtin primitive.
+        if (!mesh.sourcePath)
+            return;
 
-        if (!obj->audioAsset.IsNull() && !obj->GetComponent<AudioClip>())
-        {
-            auto audio = ::SF::Reflection::rtti_pointer_cast<AudioAsset>(assets->FindByUUID(obj->audioAsset));
-            if (audio && audio->EnsureLoaded())
-                obj->AddComponent<AudioClip>(audio->buffer, static_cast<Audio::Type>(audio->settings.busType), false,
-                                             obj->audioLoop, obj->audioGain, obj->audioPitch);
-            else
-                Log::Warning("Scene: object '{}': audio asset {} could not be resolved.", obj->GetName(),
-                             obj->audioAsset.ToString());
-        }
+        const std::string &src = *mesh.sourcePath;
+        if (src == "__cube__")
+            mesh.gpu = MeshFactory::CreateCube();
+        else if (src == "__sphere__")
+            mesh.gpu = MeshFactory::CreateSphere();
+        else if (src == "__quad__")
+            mesh.gpu = MeshFactory::CreateQuad();
+        else
+            Log::Warning("Scene: '{}' uses unknown builtin mesh '{}'.", owner, src);
     }
 
-    SceneObject *Scene::InstantiateAsset(const std::shared_ptr<AssetBase> &asset, const Vec3 &position, Entity *parent)
+    void Scene::ResolveMeshes()
+    {
+        for (Mesh *mesh: entities.QueryComponents<Mesh>(true))
+            ResolveMesh(*mesh);
+    }
+
+    Entity *Scene::InstantiateAsset(const std::shared_ptr<AssetBase> &asset, const Vec3 &position, Entity *parent)
     {
         if (!asset)
             return nullptr;
@@ -118,96 +203,113 @@ namespace SF::Engine
             return nullptr;
         }
 
-        SceneObject *root = nullptr;
+        Entity *root = nullptr;
 
         if (auto model = ::SF::Reflection::rtti_pointer_cast<MeshAsset>(asset))
         {
-            const auto applyPart = [&](SceneObject *o, int index)
+            if (model->nodes.empty())
             {
-                const auto &part     = model->parts[static_cast<size_t>(index)];
-                o->meshAsset         = model->uuid;
-                o->meshPart          = index;
-                o->meshSourcePath    = model->assetPath.filename().string(); // informational; the UUID is authoritative
-                auto *mat            = o->GetComponent<MeshMaterial>();
-                mat->baseColor       = part.baseColor;
-                mat->metallicFactor  = part.metallic;
-                mat->roughnessFactor = part.roughness;
-            };
+                Log::Error("Scene: cannot place '{}': the model has no nodes.", model->name);
+                return nullptr;
+            }
 
-            root = AddObject(model->name, parent);
-            if (model->parts.size() == 1)
+            // Nodes are stored parents-first, so one pass is enough.
+            std::vector<Entity *> created(model->nodes.size(), nullptr);
+            for (size_t i = 0; i < model->nodes.size(); ++i)
             {
-                applyPart(root, 0);
-            } else
-            {
-                // Empty SceneObject group (it serializes, unlike a plain Entity) with one child per material.
-                for (size_t i = 0; i < model->parts.size(); ++i)
-                    applyPart(AddObject(model->parts[i].name, root), static_cast<int>(i));
+                const auto &node = model->nodes[i];
+
+                Entity *parentEntity = node.parent >= 0 ? created[static_cast<size_t>(node.parent)] : parent;
+                Entity *e            = AddEntity(node.name, parentEntity);
+
+                auto *t     = e->GetComponent<Transform>();
+                t->position = node.position;
+                t->rotation = node.rotation;
+                t->scale    = node.scale;
+
+                if (node.mesh)
+                {
+                    auto *mesh            = e->AddComponent<Mesh>();
+                    mesh->ID              = model->uuid;
+                    mesh->assetNode       = static_cast<int32_t>(i);
+                    mesh->gpu             = node.mesh; // already uploaded, nothing left to resolve
+                    mesh->defaultMaterial = node.mesh->defaultMaterial;
+
+                    // Per-instance material, starting from the mesh's imported one. A MaterialAsset assigned
+                    // to Mesh::materialAsset later takes priority over it.
+                    if (node.mesh->defaultMaterial)
+                        e->AddComponent<MeshMaterial>(*node.mesh->defaultMaterial);
+                    else
+                        e->AddComponent<MeshMaterial>();
+                }
+                created[i] = e;
             }
 
             // Rest the model's lowest point on `position` rather than burying its pivot in the ground.
-            root->GetComponent<Transform>()->position = position - Vec3(0.0f, model->boundsMin.y, 0.0f);
+            root = created.front();
+            root->GetComponent<Transform>()->position += position - Vec3(0.0f, model->boundsMin.y, 0.0f);
         } else if (auto image = ::SF::Reflection::rtti_pointer_cast<ImageAsset<Image2d>>(asset))
         {
             const auto extent  = image->texture->GetExtent();
             const float aspect = extent.y > 0 ? static_cast<float>(extent.x) / static_cast<float>(extent.y) : 1.0f;
 
-            root                 = AddObject(image->name, parent);
-            root->meshSourcePath = "__quad__";
-            root->albedoAsset    = image->uuid;
+            root                                       = AddBuiltinMesh(image->name, "__quad__", parent);
+            root->GetComponent<MeshMaterial>()->albedo = image->texture;
 
             auto *t     = root->GetComponent<Transform>();
             t->position = position + Vec3(0.0f, 0.5f, 0.0f);
             t->scale    = Vec3(aspect, 1.0f, 1.0f);
         } else if (auto audio = ::SF::Reflection::rtti_pointer_cast<AudioAsset>(asset))
         {
-            root                                      = AddObject(audio->name, parent);
-            root->audioAsset                          = audio->uuid;
-            root->audioLoop                           = audio->settings.defaultLoop;
-            root->audioGain                           = audio->settings.defaultGain;
+            root                                      = AddEntity(audio->name, parent);
             root->GetComponent<Transform>()->position = position;
+            root->AddComponent<AudioClip>(audio->buffer, static_cast<Audio::Type>(audio->settings.busType), false,
+                                          audio->settings.defaultLoop, audio->settings.defaultGain, 1.0f);
         } else
         {
             Log::Warning("Scene: assets of this type can't be placed in a scene yet ('{}').", asset->name);
             return nullptr;
         }
 
-        // Before Initialize() the renderer doesn't exist; Initialize() resolves every object then.
-        if (initialized_)
-        {
-            ResolveBuiltinMesh(root);
-            for (const auto &child: root->GetChildren())
-                if (auto *so = dynamic_cast<SceneObject *>(child.get()))
-                    ResolveBuiltinMesh(so);
-        }
         return root;
+    }
+
+    Entity *Scene::AddBuiltinMesh(const std::string &entityName, const char *builtin, Entity *parent)
+    {
+        Entity *e        = AddEntity(entityName, parent);
+        auto *mesh       = e->AddComponent<Mesh>();
+        mesh->sourcePath = builtin;
+        e->AddComponent<MeshMaterial>();
+
+        // Before Initialize() the renderer doesn't exist; Initialize() resolves every mesh then.
+        if (initialized_)
+            ResolveMesh(*mesh);
+        return e;
     }
 
     void Scene::PopulateDefaults()
     {
-        AddLight("Sun", Lighting::LightType::Directional, {1.0f, 1.0f, 1.0f}, 3.0f, {0.0f, 5.0f, 0.0f}, {});
-        AddLight("Point", Lighting::LightType::Point, {1, 1, 1}, 10.0, {0, 20, 0}, {});
+        AddLight("Sun", Lighting::LightType::Directional, Vec3(1.0f, 1.0f, 1.0f), 3.0f, Vec3(0.0f, 5.0f, 0.0f),
+                 Rotation{});
+        AddLight("Point", Lighting::LightType::Point, Vec3(1.0f, 1.0f, 1.0f), 10.0f, Vec3(0.0f, 20.0f, 0.0f),
+                 Rotation{});
 
-        SceneObject *cube                                   = AddObject("Cube");
-        cube->meshSourcePath                                = "__cube__";
-        cube->GetComponent<MeshMaterial>()->baseColor       = {0.72f, 0.72f, 0.78f, 1.0f};
-        cube->GetComponent<MeshMaterial>()->roughnessFactor = 0.25f;
-        cube->GetComponent<MeshMaterial>()->metallicFactor  = 0.85f;
-        cube->GetComponent<Transform>()->position           = {0.0f, 2.0f, 0.0f};
-
-        SceneObject *floor                                   = AddObject("Cube 2");
-        floor->meshSourcePath                                = "__cube__";
-        floor->GetComponent<MeshMaterial>()->baseColor       = {1.0f, 1.0f, 1.0f, 1.0f};
-        floor->GetComponent<MeshMaterial>()->roughnessFactor = 0.0f;
-        floor->GetComponent<MeshMaterial>()->metallicFactor  = 0.0f;
-        floor->GetComponent<Transform>()->scale              = {1000.0f, 1.0f, 1000.0f};
-
-        // Meshes are normally created lazily in Initialize(); if we're already
-        // initialized (e.g. loading an empty file at runtime) do it now.
-        if (initialized_)
+        Entity *cube = AddBuiltinMesh("Cube", "__cube__");
         {
-            ResolveBuiltinMesh(cube);
-            ResolveBuiltinMesh(floor);
+            auto *mat                                 = cube->GetComponent<MeshMaterial>();
+            mat->baseColor                            = {0.72f, 0.72f, 0.78f, 1.0f};
+            mat->roughnessFactor                      = 0.25f;
+            mat->metallicFactor                       = 0.85f;
+            cube->GetComponent<Transform>()->position = {0.0f, 2.0f, 0.0f};
+        }
+
+        Entity *floor = AddBuiltinMesh("Cube 2", "__cube__");
+        {
+            auto *mat                               = floor->GetComponent<MeshMaterial>();
+            mat->baseColor                          = {1.0f, 1.0f, 1.0f, 1.0f};
+            mat->roughnessFactor                    = 0.0f;
+            mat->metallicFactor                     = 0.0f;
+            floor->GetComponent<Transform>()->scale = {1000.0f, 1.0f, 1000.0f};
         }
     }
 
@@ -246,104 +348,82 @@ namespace SF::Engine
         rs->GetRenderer()->Start();
         rs->GetRenderer()->SetStarted(true);
 
-        for (auto *obj: objects_)
-            ResolveBuiltinMesh(obj);
-
-        SyncLightTransforms();
-        RebuildLightManager();
+        ResolveMeshes();
+        SyncLights();
     }
 
-    SceneObject *Scene::AddObject(const std::string &name, Entity *parent)
+    Entity *Scene::AddEntity(const std::string &entityName, Entity *parent)
     {
-        SceneObject *ptr = parent ? entities.CreateChildEntity<SceneObject>(parent, name)
-                                  : entities.CreateEntity<SceneObject>(name);
-        objects_.push_back(ptr);
-        return ptr;
+        return parent ? entities.CreateChildEntity<Entity>(parent, entityName)
+                      : entities.CreateEntity<Entity>(entityName);
     }
 
-    SceneObject *Scene::AddObject(const std::string &name, const Transform &transform, Entity *parent)
+    Entity *Scene::AddEntity(const std::string &entityName, const Transform &transform, Entity *parent)
     {
-        SceneObject *ptr = parent ? entities.CreateChildEntity<SceneObject>(parent, name)
-                                  : entities.CreateEntity<SceneObject>(name);
+        Entity *e = AddEntity(entityName, parent);
 
-        auto A      = ptr->GetComponent<Transform>();
-        A->position = transform.position;
-        A->rotation = transform.rotation;
-        A->scale    = transform.scale;
-
-        objects_.push_back(ptr);
-        return ptr;
+        auto *t     = e->GetComponent<Transform>();
+        t->position = transform.position;
+        t->rotation = transform.rotation;
+        t->scale    = transform.scale;
+        return e;
     }
 
-    SceneLight *Scene::AddLight(const std::string &name, Lighting::LightType type, const Vec3 &color, float intensity,
-                                const Vec3 &position, Rotation rotation, Entity *parent)
+    Entity *Scene::AddLight(const std::string &entityName, Lighting::LightType type, const Vec3 &color, float intensity,
+                            const Vec3 &position, Rotation rotation, Entity *parent)
     {
-        SceneLight *ptr =
-                parent ? entities.CreateChildEntity<SceneLight>(parent, name) : entities.CreateEntity<SceneLight>(name);
-
-        ptr->GetComponent<Transform>()->position = position;
-        ptr->GetComponent<Transform>()->rotation = rotation;
-        ptr->GetComponent<Light>()->type         = type;
-        ptr->GetComponent<Light>()->color        = color;
-        ptr->GetComponent<Light>()->intensity    = intensity;
-        ptr->GetComponent<Light>()->name         = name;
-
-        lights_.push_back(ptr);
-        SyncLightTransforms();
-        RebuildLightManager();
-        return ptr;
+        return AddLight(entityName, type, color, intensity, Transform(position, rotation), parent);
     }
 
-    SceneLight *Scene::AddLight(const std::string &name, Lighting::LightType type, const Vec3 &color, float intensity,
-                                const Transform &transform, Entity *parent)
+    Entity *Scene::AddLight(const std::string &entityName, Lighting::LightType type, const Vec3 &color, float intensity,
+                            const Transform &transform, Entity *parent)
     {
-        SceneLight *ptr =
-                parent ? entities.CreateChildEntity<SceneLight>(parent, name) : entities.CreateEntity<SceneLight>(name);
+        Entity *e = AddEntity(entityName, parent);
 
-        ptr->GetComponent<Transform>()->position = transform.position;
-        ptr->GetComponent<Transform>()->rotation = transform.rotation;
-        ptr->GetComponent<Light>()->type         = type;
-        ptr->GetComponent<Light>()->color        = color;
-        ptr->GetComponent<Light>()->intensity    = intensity;
-        ptr->GetComponent<Light>()->name         = name;
+        auto *t     = e->GetComponent<Transform>();
+        t->position = transform.position;
+        t->rotation = transform.rotation;
 
-        lights_.push_back(ptr);
-        SyncLightTransforms();
-        RebuildLightManager();
-        return ptr;
+        auto *light      = e->AddComponent<Light>();
+        light->type      = type;
+        light->color     = color;
+        light->intensity = intensity;
+        light->name      = entityName;
+
+        SyncLights();
+        return e;
     }
 
-    void Scene::PurgeFromCaches(Entity *rootEntity)
+    std::vector<Light *> Scene::GetLights()
     {
-        if (!rootEntity)
-            return;
+        auto lights = entities.QueryComponents<Light>();
+        std::erase_if(lights, [](const Light *l) { return !IsEntityLive(l->GetOwner()); });
+        return lights;
+    }
 
-        std::vector<Entity *> subtree;
-        std::function<void(Entity *)> collect = [&](Entity *e)
+    void Scene::SyncLights()
+    {
+        auto *lm = GetLightManager();
+        if (lm)
+            lm->ClearLights();
+
+        sunLight_ = nullptr;
+        for (Light *light: GetLights())
         {
-            subtree.push_back(e);
-            for (auto &c: e->GetChildren())
-                collect(c.get());
-        };
-        collect(rootEntity);
+            // NOTE: ToWorldMatrix() composes local TRS up the parent chain, so parented lights work.
+            const Mat4 world = light->GetOwner()->GetComponent<Transform>()->ToWorldMatrix();
 
-        for (Entity *e: subtree)
-        {
-            if (auto *obj = dynamic_cast<SceneObject *>(e))
-                std::erase(objects_, obj);
-            else if (auto *light = dynamic_cast<SceneLight *>(e))
-                std::erase(lights_, light);
+            light->position = Vec3(world[3]);
+            if (light->type == Lighting::LightType::Directional)
+            {
+                light->direction = glm::normalize(Vec3(world * Vec4(0.f, -1.f, 0.f, 0.f))); // w=0: ignores translation
+                if (!sunLight_)
+                    sunLight_ = light;
+            }
+
+            if (lm)
+                lm->AddLight(*light);
         }
-    }
-
-    void Scene::RemoveEntitySubtree(Entity *rootEntity)
-    {
-        if (!rootEntity)
-            return;
-
-        PurgeFromCaches(rootEntity);
-        entities.GetRegistry().DestroyEntity(rootEntity);
-        RebuildLightManager();
     }
 
     void Scene::RemoveEntity(Entity *entity)
@@ -351,38 +431,18 @@ namespace SF::Engine
         if (!entity)
             return;
 
-        PurgeFromCaches(entity);
-        entities.Remove(entity);
-        RebuildLightManager();
-    }
-
-    void Scene::RemoveObject(SceneObject *obj)
-    {
-        if (obj)
-            RemoveEntitySubtree(obj);
-    }
-    void Scene::RemoveLight(SceneLight *light)
-    {
-        if (light)
-            RemoveEntitySubtree(light);
-    }
-
-    std::pair<int, int> Scene::FindParentRef(const Entity *e, const IndexMap &idx)
-    {
-        // Walk up past plain (unserialized) entities to the nearest serialized ancestor,
-        // so hierarchy survives a round trip instead of silently flattening to root.
-        for (Entity *p = e ? e->GetParent() : nullptr; p; p = p->GetParent())
-        {
-            auto it = idx.find(p);
-            if (it != idx.end())
-                return it->second;
-        }
-        return {0, -1};
+        entities.Remove(entity); // marks the whole subtree dead (IsEntityLive); destroyed after Update()
+        SyncLights();
     }
 
     void Scene::Update()
     {
         ZoneScopedN("Scene::Update systems");
+        if (!IsPaused())
+        {
+            ZoneScopedN("Entity lifecycle");
+            entities.Tick(); // OnEnable/OnDisable/Start/Update on components
+        }
         systems.ForEach(
                 [](auto, auto system)
                 {
@@ -412,29 +472,22 @@ namespace SF::Engine
         if (!name.empty())
             node.SetAttribute("name", name);
 
-        IndexMap idx;
-        idx.reserve(objects_.size() + lights_.size());
-        for (size_t i = 0; i < objects_.size(); i++)
-            idx[objects_[i]] = {1, static_cast<int>(i)};
-        for (size_t i = 0; i < lights_.size(); i++)
-            idx[lights_[i]] = {2, static_cast<int>(i)};
+        // Depth-first, so a parent is always written before its children and `parent` is a back-reference.
+        std::unordered_map<const Entity *, int> index;
+        entities.GetRegistry().ForEach(
+                [&](Entity *e)
+                {
+                    int parentIndex = -1;
+                    if (const Entity *p = e->GetParent())
+                        if (auto it = index.find(p); it != index.end())
+                            parentIndex = it->second;
 
-        for (const auto object: objects_)
-        {
-            XMLNode n       = node.AddChild("Object");
-            auto [kind, pi] = FindParentRef(object, idx);
-            n.SetAttribute("parentKind", kind);
-            n.SetAttribute("parentIndex", pi);
-            object->Serialize(n);
-        }
-        for (const auto light: lights_)
-        {
-            XMLNode n       = node.AddChild("Light");
-            auto [kind, pi] = FindParentRef(light, idx);
-            n.SetAttribute("parentKind", kind);
-            n.SetAttribute("parentIndex", pi);
-            light->Serialize(n);
-        }
+                    index.emplace(e, static_cast<int>(index.size()));
+
+                    XMLNode n = node.AddChild(kEntityNode);
+                    n.SetAttribute("parent", parentIndex);
+                    SerializeEntity(*e, n);
+                });
     }
 
     void Scene::Deserialize(const XMLNode &node)
@@ -447,6 +500,14 @@ namespace SF::Engine
         if (version > kSceneVersion)
         {
             // Written by a newer build; refuse without touching the live scene.
+            Log::Warning("Scene: file is scene format v{}, this build only reads up to v{}.", version, kSceneVersion);
+            lastLoadOk_ = false;
+            return;
+        }
+        if (version >= 0 && version < kSceneVersion)
+        {
+            Log::Warning("Scene: file is the old scene format v{} (Object/Light nodes); v{} is required. Not loaded.",
+                         version, kSceneVersion);
             lastLoadOk_ = false;
             return;
         }
@@ -454,75 +515,43 @@ namespace SF::Engine
 
         // OpenScene() deserializes into the *live* scene (not via SceneManager::SetScene),
         // so the previous contents must be cleared here.
-        objects_.clear();
-        lights_.clear();
+        sunLight_ = nullptr;
         entities.Clear();
-        selectedObj_   = -1;
-        selectedLight_ = -1;
 
         std::string sceneName;
         root.GetAttribute("name", sceneName);
         if (!sceneName.empty())
             name = sceneName;
 
-        struct PendingParent
+        std::vector<Entity *> created;
+        for (XMLNode n: root.GetChildren(kEntityNode))
         {
-            Entity *entity;
-            int kind;
-            int index;
-        };
-        std::vector<PendingParent> pending;
+            std::string entityName;
+            n.GetAttribute("name", entityName);
 
-        for (XMLNode n: root.GetChildren("Object"))
-        {
-            auto *obj = entities.CreateEntity<SceneObject>(std::string()); // name set by Deserialize below
-            obj->Deserialize(n);
-            if (initialized_) // GPU resources only once the renderer exists; Initialize() handles the rest
-                ResolveBuiltinMesh(obj);
+            // Parents are written first, so an index that isn't already created is a corrupt file: make it a root.
+            int parentIndex = -1;
+            n.GetAttribute("parent", parentIndex);
+            Entity *parent = parentIndex >= 0 && parentIndex < static_cast<int>(created.size())
+                                     ? created[static_cast<size_t>(parentIndex)]
+                                     : nullptr;
 
-            int parentKind = 0, parentIndex = -1;
-            n.GetAttribute("parentKind", parentKind);
-            n.GetAttribute("parentIndex", parentIndex);
-            pending.push_back({obj, parentKind, parentIndex});
-
-            objects_.push_back(obj);
+            Entity *e = parent ? entities.CreateChildEntity<Entity>(parent, entityName)
+                               : entities.CreateEntity<Entity>(entityName);
+            DeserializeEntity(*e, n);
+            created.push_back(e);
         }
 
-        for (XMLNode n: root.GetChildren("Light"))
-        {
-            auto *light = entities.CreateEntity<SceneLight>(std::string());
-            light->Deserialize(n);
-
-            int parentKind = 0, parentIndex = -1;
-            n.GetAttribute("parentKind", parentKind);
-            n.GetAttribute("parentIndex", parentIndex);
-            pending.push_back({light, parentKind, parentIndex});
-
-            lights_.push_back(light);
-        }
-
-        // Reparent in a second pass, once every Entity in this batch exists;
-        // an object can reference a parent that's deserialized later in the file.
-        for (auto &p: pending)
-        {
-            Entity *parent = nullptr;
-            if (p.kind == 1 && p.index >= 0 && p.index < static_cast<int>(objects_.size()))
-                parent = objects_[p.index];
-            else if (p.kind == 2 && p.index >= 0 && p.index < static_cast<int>(lights_.size()))
-                parent = lights_[p.index];
-
-            // Skip self-parenting and cycles from corrupt files.
-            if (parent && !IsAncestorOrSelf(p.entity, parent))
-                entities.GetRegistry().Reparent(p.entity, parent);
-        }
+        // GPU resources only once the renderer exists; Initialize() handles the rest.
+        if (initialized_)
+            ResolveMeshes();
 
         // Only a file with no version attribute (blank / brand new) gets defaults.
         // A saved scene that was deliberately emptied stays empty.
-        if (version < 0 && objects_.empty() && lights_.empty())
+        if (version < 0 && created.empty())
             PopulateDefaults();
 
-        SyncLightTransforms();
-        RebuildLightManager();
+        SyncLights();
     }
 
     bool Scene::SaveXML(const std::string &filename) const

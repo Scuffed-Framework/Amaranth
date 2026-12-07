@@ -1,11 +1,13 @@
 #pragma once
 
-#include <Math/Vectors/Vector.hpp>
+#include <Math/Vector.hpp>
 #include <Rendering/FrameGraph/Stage.hpp>
 #include <Rendering/RHI/Shaders/Parser/Parser.hpp>
 #include <Rendering/RHI/Shaders/Shader.hpp>
 #include <array>
+#include <optional>
 #include "Pipeline.hpp"
+#include "RenderTargetFormats.hpp"
 
 // some linux include defines None
 #ifdef None
@@ -114,6 +116,24 @@ namespace SF::Engine
                           std::vector<VkPipelineColorBlendAttachmentState> blendStates = {},
                           uint32_t patchControlPoints                                  = 0);
 
+        /**
+         * Stage-free constructor: renders into the attachment formats in `targets` instead of a
+         * RenderSystem stage/subpass (dynamic rendering; see RenderTargetFormats). Same parameters
+         * as the Stage constructor otherwise. A pipeline with exactly one colour target behaves
+         * like Mode::Polygon; any other count gets one blend state per target (Mode::MRT rules).
+         *
+         * Like offscreen pipelines these are not tied to a stage, so GetImage()/GetDepthStencil()/
+         * GetRenderArea() need an explicit stage index.
+         */
+        RhiRenderPipeline(
+                RenderTargetFormats targets, std::filesystem::path shaderPath,
+                std::vector<Shader::VertexInput> vertexInputs, std::vector<Shader::Define> defines = {},
+                Depth depth = Depth::ReadWrite, VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
+                VkPolygonMode polygonMode = VK_POLYGON_MODE_FILL, VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT,
+                VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, bool pushDescriptors = false,
+                std::vector<VkDescriptorSetLayout> additionalLayouts = {}, Blend blend = Blend::Opaque,
+                std::vector<VkPipelineColorBlendAttachmentState> blendStates = {}, uint32_t patchControlPoints = 0);
+
         ~RhiRenderPipeline() override;
 
         /**
@@ -142,6 +162,8 @@ namespace SF::Engine
         [[nodiscard]] bool HasGeometry() const { return hasGeometryShader; }
         [[nodiscard]] uint32_t GetPatchControlPoints() const { return patchControlPoints; }
         [[nodiscard]] bool IsOffscreen() const { return isOffscreen_; }
+        /// True for pipelines built from RenderTargetFormats (no RenderSystem stage involved).
+        [[nodiscard]] bool IsStageless() const { return targets_.has_value(); }
         [[nodiscard]] bool IsPushDescriptors() const override { return pushDescriptors; }
         [[nodiscard]] const Shader *GetShader() const override { return shader.get(); }
         [[nodiscard]] const VkDescriptorSetLayout &GetDescriptorSetLayout() const override
@@ -200,6 +222,9 @@ namespace SF::Engine
         VkRenderPass offscreenRenderPass_ = VK_NULL_HANDLE;
         uint32_t offscreenSubpass_        = 0;
         bool isOffscreen_                 = false;
+
+        // Set only by the RenderTargetFormats constructor.
+        std::optional<RenderTargetFormats> targets_;
 
         VkPipelineVertexInputStateCreateInfo vertexInputStateCreateInfo = {};
         VkPipelineInputAssemblyStateCreateInfo inputAssemblyState       = {};

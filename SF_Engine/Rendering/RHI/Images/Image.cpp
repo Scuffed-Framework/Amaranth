@@ -266,7 +266,7 @@ namespace SF::Engine
             imageBlit.srcSubresource.baseArrayLayer = baseArrayLayer;
             imageBlit.srcSubresource.layerCount     = layerCount;
             imageBlit.dstOffsets[1]                 = {
-                                    .x = static_cast<int32_t>(extent.x >> i), .y = static_cast<int32_t>(extent.y >> i), .z = 1};
+                    .x = static_cast<int32_t>(extent.x >> i), .y = static_cast<int32_t>(extent.y >> i), .z = 1};
             imageBlit.dstSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
             imageBlit.dstSubresource.mipLevel       = i;
             imageBlit.dstSubresource.baseArrayLayer = baseArrayLayer;
@@ -556,6 +556,8 @@ namespace SF::Engine
     void Image::Serialize(XMLNode &node) const
     {
         EnsureReflected();
+        node.SetAttribute("anisotropic", anisotropic);
+        node.SetAttribute("mipmap", mipmap);
         XmlNodeWriter writer(node);
         ::SF::Reflection::SerializeContext::Instance().Save(*this, writer);
     }
@@ -563,6 +565,8 @@ namespace SF::Engine
     void Image::Deserialize(const XMLNode &node)
     {
         EnsureReflected();
+        node.GetAttribute("anisotropic", anisotropic);
+        node.GetAttribute("mipmap", mipmap);
         XmlNodeReader reader(node);
         Reflection::SerializeContext::Instance().Load(*this, reader);
     }

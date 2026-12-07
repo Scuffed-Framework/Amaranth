@@ -138,6 +138,15 @@ namespace SF::Engine
         VkPhysicalDeviceFeatures2 avail = {};
         avail.sType                     = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2;
         avail.pNext                     = &avail11;
+
+        // VK_EXT_multi_draw (vkCmdDrawMultiEXT / vkCmdDrawMultiIndexedEXT, see DrawCmd::Multi). Optional:
+        // DrawCmd falls back to a loop of vkCmdDraw when the function pointers are null.
+        const bool multiDrawSupported = physicalDevice.IsExtensionSupported(VK_EXT_MULTI_DRAW_EXTENSION_NAME);
+        VkPhysicalDeviceMultiDrawFeaturesEXT availMultiDraw = {};
+        availMultiDraw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_FEATURES_EXT;
+        if (multiDrawSupported)
+            avail13.pNext = &availMultiDraw;
+
         vkGetPhysicalDeviceFeatures2(physicalDevice.GetPhysicalDevice(), &avail);
 
         auto &af = avail.features;
@@ -188,6 +197,7 @@ namespace SF::Engine
         if (avail12.timelineSemaphore)
         {
             req12.timelineSemaphore = VK_TRUE;
+            timelineSemaphores      = true;
             Log::Info("Enabling timeline semaphores\n");
         }
 
@@ -211,6 +221,11 @@ namespace SF::Engine
                 req12.descriptorBindingSampledImageUpdateAfterBind = VK_TRUE;
             if (avail12.descriptorBindingStorageImageUpdateAfterBind)
                 req12.descriptorBindingStorageImageUpdateAfterBind = VK_TRUE;
+            // Pipeline set layouts flag every binding UPDATE_AFTER_BIND (RhiRenderPipeline), texel buffers included.
+            if (avail12.descriptorBindingUniformTexelBufferUpdateAfterBind)
+                req12.descriptorBindingUniformTexelBufferUpdateAfterBind = VK_TRUE;
+            if (avail12.descriptorBindingStorageTexelBufferUpdateAfterBind)
+                req12.descriptorBindingStorageTexelBufferUpdateAfterBind = VK_TRUE;
             Log::Info("Enabling descriptor indexing features\n");
         }
 
@@ -249,13 +264,24 @@ namespace SF::Engine
         req2.features                  = req;
         req11.pNext                    = &req2; // tail of chain
 
+        std::vector<const char *> extensions = DeviceExtensions;
+        VkPhysicalDeviceMultiDrawFeaturesEXT reqMultiDraw = {};
+        reqMultiDraw.sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_MULTI_DRAW_FEATURES_EXT;
+        if (multiDrawSupported && availMultiDraw.multiDraw)
+        {
+            reqMultiDraw.multiDraw = VK_TRUE;
+            req2.pNext             = &reqMultiDraw;
+            extensions.push_back(VK_EXT_MULTI_DRAW_EXTENSION_NAME);
+            Log::Info("Enabling VK_EXT_multi_draw\n");
+        }
+
         VkDeviceCreateInfo deviceCreateInfo      = {};
         deviceCreateInfo.sType                   = VK_STRUCTURE_TYPE_DEVICE_CREATE_INFO;
         deviceCreateInfo.pNext                   = &req13;
         deviceCreateInfo.queueCreateInfoCount    = static_cast<uint32_t>(queueCreateInfos.size());
         deviceCreateInfo.pQueueCreateInfos       = queueCreateInfos.data();
-        deviceCreateInfo.enabledExtensionCount   = static_cast<uint32_t>(DeviceExtensions.size());
-        deviceCreateInfo.ppEnabledExtensionNames = DeviceExtensions.data();
+        deviceCreateInfo.enabledExtensionCount   = static_cast<uint32_t>(extensions.size());
+        deviceCreateInfo.ppEnabledExtensionNames = extensions.data();
         deviceCreateInfo.pEnabledFeatures        = nullptr; // using pNext chain instead
 
         Log::Info("Calling vkCreateDevice");

@@ -8,7 +8,7 @@
 #include <vector>
 #include <volk.h>
 
-#include <UtilityClasses/NoCopy.hpp>
+#include <Core/ConstructorManagement.hpp>
 
 namespace SF::Engine
 {

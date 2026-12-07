@@ -2,7 +2,7 @@
 
 #include <Engine/Log/Log.hpp>
 #include <LowLevel/FileSystem/File.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
 
 // FUCK YOU X.h!
 #ifdef None

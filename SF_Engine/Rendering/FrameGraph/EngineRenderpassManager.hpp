@@ -1,9 +1,11 @@
 #pragma once
 
+#include <functional>
+
+#include <Core/ConstructorManagement.hpp>
+#include <Core/TypeInformation.hpp>
 #include <Rendering/RHI/Commands/CommandBuffer.hpp>
 #include <Rendering/RHI/Pipelines/Pipeline.hpp>
-#include <UtilityClasses/NoCopy.hpp>
-#include <UtilityClasses/TypeInformation.hpp>
 #include "EngineRenderpassInitRegistry.hpp"
 
 namespace SF::Engine
@@ -112,9 +114,32 @@ namespace SF::Engine
         void Clear();
 
         /**
+         * Adds a pass that has no C++ type of its own (lambda passes from the frame graph), so any
+         * number of them can coexist. Typed Add<T>() keys passes by T, which allows one instance
+         * per type; anonymous passes get a synthetic unique id instead.
+         */
+        EngineRenderpass *AddAnonymous(const Pipeline::Stage &stage, std::unique_ptr<EngineRenderpass> &&pass)
+        {
+            TypeId id{};
+            id.value = kAnonymousIdBase | nextAnonymousId++;
+
+            stages.emplace(StageIndex{stage, pass->GetOrder()}, id);
+
+            auto *raw           = pass.get();
+            SFERenderpasses[id] = std::move(pass);
+            return raw;
+        }
+
+        /**
          * Runs things idk
          */
         void RunInitCallbacks() { EngineRenderpassInitRegistry::Get().RunAll(*this); }
+
+        /// Called for every enabled pass right before its PreRender() (outside any render scope).
+        /// Returns the command buffer the pass must record into: normally the one it was given, or
+        /// the async-compute buffer for passes the frame graph moved to the compute queue.
+        using PrePassHook = std::function<const CommandBuffer &(const EngineRenderpass &, const CommandBuffer &)>;
+        void SetPrePassHook(PrePassHook hook) { prePassHook = std::move(hook); }
 
     private:
         using StageIndex = std::pair<Pipeline::Stage, int>;
@@ -140,5 +165,11 @@ namespace SF::Engine
         std::unordered_map<TypeId, std::unique_ptr<EngineRenderpass>> SFERenderpasses;
         /// List of SFERenderpass stages.
         std::multimap<StageIndex, TypeId> stages;
+
+        // Synthetic ids for AddAnonymous(): top bit set, counter below it.
+        static constexpr uint64_t kAnonymousIdBase = 1ull << 63;
+        uint64_t nextAnonymousId                   = 0;
+
+        PrePassHook prePassHook;
     };
 } // namespace SF::Engine

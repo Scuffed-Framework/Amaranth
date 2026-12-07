@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include <UtilityClasses/NoCopy.hpp>
+#include <Core/ConstructorManagement.hpp>
 
 namespace SF::Engine
 {

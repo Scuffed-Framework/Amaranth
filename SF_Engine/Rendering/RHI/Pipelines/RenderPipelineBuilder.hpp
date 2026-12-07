@@ -1,6 +1,6 @@
 #pragma once
 
-#include <UtilityClasses/Patterns.hpp>
+#include <Core/Patterns.hpp>
 #include <memory>
 #include <vector>
 #include "RhiRenderPipeline.hpp"
@@ -174,6 +174,19 @@ namespace SF::Engine
                     m_Product.depth, m_Product.topology, m_Product.polygonMode, m_Product.cullMode, m_Product.frontFace,
                     m_Product.pushDescriptors, m_Product.additionalLayouts, m_Product.blend, m_Product.blendStates,
                     m_Product.patchControlPoints);
+        }
+
+        // Stage-free: renders into the given attachment formats (dynamic rendering). Get them from a
+        // frame graph pass declaration (PassBuilder::Targets()), spell them out, or bridge from a
+        // legacy stage with RenderTargetFormats::FromStage(). Mode is derived from the colour
+        // attachment count (1 -> Polygon, otherwise MRT), so Mode() is ignored here.
+        [[nodiscard]] unique_ptr<RhiRenderPipeline> Create(RenderTargetFormats targets) const
+        {
+            return make_unique<RhiRenderPipeline>(std::move(targets), m_Product.shaderPath, m_Product.vertexInputs,
+                                                  m_Product.defines, m_Product.depth, m_Product.topology,
+                                                  m_Product.polygonMode, m_Product.cullMode, m_Product.frontFace,
+                                                  m_Product.pushDescriptors, m_Product.additionalLayouts,
+                                                  m_Product.blend, m_Product.blendStates, m_Product.patchControlPoints);
         }
 
         // Constructs the real RhiRenderPipeline against a caller-supplied offscreen

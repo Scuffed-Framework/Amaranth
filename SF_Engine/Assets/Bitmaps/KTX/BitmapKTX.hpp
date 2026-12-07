@@ -16,7 +16,7 @@
 #include <string>
 #include <vector>
 
-#include <UtilityClasses/StlExtensions.hpp>
+#include <Core/StlExtensions.hpp>
 
 namespace SF::Engine
 {

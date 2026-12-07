@@ -1,9 +1,13 @@
 #include "SceneRenderer.hpp"
+#include <Assets/Materials/MaterialAsset.hpp>
 #include <Gui/ImGui/ImGuiSFERenderpass.hpp>
 #include <Gui/ImGui/UIRegistry.hpp>
 #include <Math/Transform.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
+#include <Rendering/Visuals/Lighting/DeferredLightSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/ForwardTransparentSFERenderpass.hpp>
+#include <Rendering/RHI/Renderpass/FullscreenPass.hpp>
 #include <Rendering/RenderSystem.hpp>
 #include <Scene/Scene.hpp>
 #include <chrono>
@@ -12,12 +16,34 @@
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpragmas"
 #include <glm/gtc/matrix_transform.hpp>
+
 #pragma GCC diagnostic pop
 
 namespace SF::Engine
 {
     namespace
     {
+        // What a mesh is drawn with, highest priority first:
+        //   1. its MaterialAsset (Mesh::materialAsset): shared, edited in one place
+        //   2. the entity's own MeshMaterial component: a per-instance override
+        //   3. the material baked into the mesh by the importer
+        //   4. plain white
+        const MeshMaterial &ResolveMaterial(Mesh &mesh, Entity &owner)
+        {
+            if (const auto asset = mesh.materialAsset.Get())
+                if (const MeshMaterial *runtime = asset->GetRuntime())
+                    return *runtime;
+
+            if (const auto *own = owner.GetComponent<MeshMaterial>())
+                return *own;
+
+            if (mesh.defaultMaterial)
+                return *mesh.defaultMaterial;
+
+            static const MeshMaterial fallback;
+            return fallback;
+        }
+
         std::function<Texture()> ResolveColorAttachment(std::string name)
         {
             return [name = std::move(name)]
@@ -97,11 +123,15 @@ namespace SF::Engine
         // per-pass notes below for what's deliberately left out and why.
         auto &graph = GetFrameGraph();
 
-        const auto albedo = graph.ImportResource("gbuf_albedo", ResolveColorAttachment("gbuf_albedo"));
-        const auto normal = graph.ImportResource("gbuf_normal", ResolveColorAttachment("gbuf_normal"));
-        const auto pbr    = graph.ImportResource("gbuf_pbr", ResolveColorAttachment("gbuf_pbr"));
-        const auto depth  = graph.ImportResource("gbuf_depth", ResolveDepthAttachment("gbuf_depth"));
-        const auto hdr    = graph.ImportResource("hdr", ResolveColorAttachment("hdr"));
+        // restLayout = what RhiRenderStage::EndStage leaves each attachment in; async compute
+        // passes need it for queue ownership transfers.
+        constexpr auto kColorRest = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        constexpr auto kDepthRest = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
+        const auto albedo = graph.ImportResource("gbuf_albedo", ResolveColorAttachment("gbuf_albedo"), {}, kColorRest);
+        const auto normal = graph.ImportResource("gbuf_normal", ResolveColorAttachment("gbuf_normal"), {}, kColorRest);
+        const auto pbr    = graph.ImportResource("gbuf_pbr", ResolveColorAttachment("gbuf_pbr"), {}, kColorRest);
+        const auto depth  = graph.ImportResource("gbuf_depth", ResolveDepthAttachment("gbuf_depth"), {}, kDepthRest);
+        const auto hdr    = graph.ImportResource("hdr", ResolveColorAttachment("hdr"), {}, kColorRest);
 
         auto &gbufferNode = graph.AddPass("GBuffer", *gbuffer_);
         graph.Create(gbufferNode, albedo, ResourceUsage::ColorAttachment);
@@ -183,6 +213,7 @@ namespace SF::Engine
 
         auto curW = static_cast<uint32_t>(screenSize.x);
         auto curH = static_cast<uint32_t>(screenSize.y);
+        GetFrameGraph().SetViewExtent(UVec2(curW, curH)); // sizes/reallocates view-relative transients
         if ((curW != lastScreenW_ || curH != lastScreenH_) && clusterCull_)
         {
             clusterCull_->MarkDirty();
@@ -194,12 +225,8 @@ namespace SF::Engine
         Mat4 proj = cam->GetProjection(aspect);
 
         {
-            ZoneScopedN("Scene::SyncLightTransforms");
-            scene->SyncLightTransforms();
-        }
-        {
-            ZoneScopedN("Scene::RebuildLightManager");
-            scene->RebuildLightManager();
+            ZoneScopedN("Scene::SyncLights");
+            scene->SyncLights();
         }
 
         Lighting::GpuFrameData fd{};
@@ -220,16 +247,14 @@ namespace SF::Engine
         fd.lightCount    = lightManager_->GetLightCount();
         fd.frameIndex    = scene->frameIndex_++;
 
-        auto sunDir   = normalize(Vec3(0.0f, 0.0f, 0.0f));
+        auto sunDir   = Vec3(0.0f);
         auto sunColor = Vec3(1.0f, 1.0f, 1.0f);
         float sunInt  = 1.0f;
-        if (!scene->lights_.empty() &&
-            scene->lights_[0]->GetComponent<Light>()->type == Lighting::LightType::Directional)
+        if (const Light *sun = scene->GetSunLight())
         {
-            Vec3 ld  = normalize(scene->lights_[0]->GetComponent<Light>()->direction);
-            sunDir   = -ld;
-            sunColor = scene->lights_[0]->GetComponent<Light>()->color;
-            sunInt   = scene->lights_[0]->GetComponent<Light>()->intensity;
+            sunDir   = -normalize(sun->direction);
+            sunColor = sun->color;
+            sunInt   = sun->intensity;
         }
         fd.sunDirIntensity = Vec4(sunDir, sunInt);
 
@@ -265,25 +290,24 @@ namespace SF::Engine
         gbuffer_->BeginFrame();
         {
             ZoneScopedN("Submit draw list");
-            ZoneValue(scene->objects_.size());
-            for (auto &obj: scene->objects_)
+            // Drawables are whatever carries a Mesh component; no scene-side object list.
+            const auto meshes = scene->QueryComponents<Mesh>();
+            ZoneValue(meshes.size());
+            for (Mesh *mesh: meshes)
             {
-                if (obj->enabled && obj->mesh)
-                    gbuffer_->Submit(obj->mesh, *obj->GetComponent<MeshMaterial>(),
-                                     obj->GetComponent<Transform>()->ToWorldMatrix());
+                Entity *owner = mesh->GetOwner();
+                if (!mesh->gpu || !Scene::IsEntityLive(owner))
+                    continue;
+
+                gbuffer_->Submit(mesh->gpu, ResolveMaterial(*mesh, *owner),
+                                 owner->GetComponent<Transform>()->ToWorldMatrix());
             }
         }
 
         if (atmoController && !atmoController->Empty())
         {
-            Vec3 atmoSun = sunDir;
-            if (!scene->lights_.empty() &&
-                scene->lights_[0]->GetComponent<Light>()->type == Lighting::LightType::Directional)
-            {
-                if (Vec3 ld = normalize(scene->lights_[0]->GetComponent<Light>()->direction); glm::length(ld) > 0.5f)
-                    atmoSun = -ld;
-            }
-            atmoController->SetFrameData(inverse(proj), inverse(view), cam->GetPosition(), atmoSun, screenSize);
+            // sunDir already follows the sun light; zero means "no sun", keep it as is.
+            atmoController->SetFrameData(inverse(proj), inverse(view), cam->GetPosition(), sunDir, screenSize);
         }
     }
 } // namespace SF::Engine

@@ -1,5 +1,6 @@
 #pragma once
 #include <cstdint>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -73,6 +74,18 @@ namespace SF::Engine
 
         [[nodiscard]] EngineRenderpass *GetPass() const { return pass; }
 
+        /// Which queue the pass's compute work runs on (see PassBuilder::AsyncCompute()).
+        enum class QueueKind : uint8_t
+        {
+            Graphics,
+            AsyncCompute
+        };
+        [[nodiscard]] QueueKind Queue() const { return queue; }
+
+        /// Render targets the pass declared (PassBuilder::ColorAttachment/DepthAttachment), by slot.
+        [[nodiscard]] const std::vector<ResourceHandle> &ColorTargets() const { return colorTargets; }
+        [[nodiscard]] std::optional<ResourceHandle> DepthTarget() const { return depthTarget; }
+
         // Tag-dispatch accessors for iterating this node's declarations, e.g.:
         //   for (const auto &r : node.each(FrameGraphRenderpassNode::Read{})) ...
         //
@@ -121,5 +134,9 @@ namespace SF::Engine
         bool hasSideEffect{false};
         bool culled{false};
         bool OutOfView{false}; // reserved for future occlusion culling
+
+        QueueKind queue{QueueKind::Graphics};
+        std::vector<ResourceHandle> colorTargets; // index = colour slot; ~0u = unset
+        std::optional<ResourceHandle> depthTarget;
     };
 } // namespace SF::Engine

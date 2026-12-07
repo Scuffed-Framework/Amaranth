@@ -1,5 +1,5 @@
 #include "URL.hpp"
-#include <UtilityClasses/UUID.hpp>
+#include <Core/UUID.hpp>
 
 namespace SF::Engine::Networking
 {

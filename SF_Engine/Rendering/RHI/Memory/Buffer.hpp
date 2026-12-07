@@ -1,4 +1,5 @@
 #pragma once
+#include <Core/ConstructorManagement.hpp>
 
 #ifndef VK_NO_PROTOTYPES
     #define VK_NO_PROTOTYPES
@@ -52,9 +53,8 @@ namespace SF::Engine
 
         virtual ~Buffer();
 
-        // Modern rule of five with explicit semantics
-        Buffer(const Buffer &)            = delete;
-        Buffer &operator=(const Buffer &) = delete;
+        Disable_Copy_Constructors(Buffer);
+
         Buffer(Buffer &&) noexcept;
         Buffer &operator=(Buffer &&) noexcept;
 
@@ -82,4 +82,4 @@ namespace SF::Engine
         void *mappedData_         = nullptr;
         bool persistentlyMapped_  = false;
     };
-}
+} // namespace SF::Engine

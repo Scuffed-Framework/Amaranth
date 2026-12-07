@@ -2,8 +2,8 @@
 #include "Noise/AlligatorNoise.si"
 
 [[vk::binding(0, 0)]]
-[[vk::image_format("rgba8")]]
-RWTexture3D<float4> outNoise;
+[[vk::image_format("r8")]]
+RWTexture3D<float> outNoise;
 
 const static float kCurlStrength = 0.3;
 
@@ -18,18 +18,7 @@ void main(uint3 globalThreadID : SV_DispatchThreadID)
         return;
 
     float3 uvw = (float3(coord) + 0.5) / float3(size);
-
-    // R: low-frequency curly-alligator (large wispy web shapes)
-    float ca_lo = curlyAlligatorFBM(uvw, 4.0, kCurlStrength);
-
-    // G: high-frequency curly-alligator (fine wispy wisps)
-    float ca_hi = curlyAlligatorFBM(uvw, 8.0, kCurlStrength * 0.6);
-
-    // B: low-frequency alligator (large billows, invertCloud=true)
     float al_lo = alligatorFBM(uvw, 4.0, true);
 
-    // A: high-frequency alligator (fine billows, invertCloud=true)
-    float al_hi = alligatorFBM(uvw, 8.0, true);
-
-    outNoise[coord] = float4(ca_lo, ca_hi, al_lo, al_hi);
+    outNoise[coord] = al_lo;
 }

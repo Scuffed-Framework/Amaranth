@@ -3,7 +3,7 @@
 #include <vector>
 
 #include <LowLevel/XML/XMLModule.hpp>
-#include <Math/Vectors/Vector.hpp>
+#include <Math/Vector.hpp>
 #include <Rendering/RHI/Commands/CommandBuffer.hpp>
 #include <Rendering/RHI/Descriptors/BasicDescriptor.hpp>
 #include <filesystem>
@@ -20,9 +20,7 @@
 #include <Assets/AssetPipeline.hpp>
 
 SF_REFLECT_EXTERNAL_TYPE(VkExtent3D)
-
 SF_REFLECT_EXTERNAL_TYPE(VkExtent2D)
-SF_REFLECT_EXTERNAL_TYPE(ImTextureID)
 
 namespace SF::Engine
 {
@@ -50,7 +48,7 @@ namespace SF::Engine
         Image(VkFilter filter, VkSamplerAddressMode addressMode, VkSampleCountFlagBits samples, VkImageLayout layout,
               VkImageUsageFlags usage, VkFormat format, uint32_t mipLevels, uint32_t arrayLayers, const UVec3 &extent);
 
-        ~Image();
+        ~Image() override;
 
         [[nodiscard]] WriteDescriptorSetInformation
         GetWriteDescriptor(uint32_t binding, VkDescriptorType descriptorType,
@@ -77,8 +75,8 @@ namespace SF::Engine
         [[nodiscard]] VkFilter GetFilter() const { return filter; }
         [[nodiscard]] VkSamplerAddressMode GetAddressMode() const { return addressMode; }
         [[nodiscard]] VkImageLayout GetLayout() const { return layout; }
-        [[nodiscard]] const VkImage &GetImage() { return image; }
-        [[nodiscard]] const VmaAllocation &GetAllocation() { return allocation; }
+        [[nodiscard]] const VkImage &GetImage() const { return image; }
+        [[nodiscard]] const VmaAllocation &GetAllocation() const { return allocation; }
         [[nodiscard]] const VkSampler &GetSampler() const { return sampler; }
         [[nodiscard]] const VkImageView &GetView() const { return view; }
 
@@ -164,22 +162,27 @@ namespace SF::Engine
         VkSampler sampler        = VK_NULL_HANDLE;
         VkImageView view         = VK_NULL_HANDLE;
 
-        ImTextureID imguiTexId = {};
+        bool anisotropic = false;
+        bool mipmap      = false;
+
+        uint64_t imguiTexId = {};
         /**
-         * @brief Generates an ImTextureId
+         * @brief Generates ImGui Tex ID
          */
         void GenerateTexId()
         {
-            imguiTexId = reinterpret_cast<ImTextureID>(
+            imguiTexId = reinterpret_cast<uint64_t>(
                     ImGui_ImplVulkan_AddTexture(GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL));
         }
 
     public:
         /**
-         * @brief Get the ImTextureId
-         * @return ImTextureId
+         * @brief Get the ImGui Texture ID
          */
-        [[nodiscard]] ImTextureID GetTexID() const { return imguiTexId; };
+        [[nodiscard]] uint64_t GetTexID() const { return imguiTexId; };
+
+        [[nodiscard]] bool IsAnisotropic() const { return anisotropic; }
+        [[nodiscard]] bool IsMipmap() const { return mipmap; }
 
         static void EnsureReflected()
         {
@@ -211,12 +214,12 @@ namespace SF::Engine
         }
     };
 
-    inline void ImageBarrier(VkCommandBuffer cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
+    inline void ImageBarrier(const CommandBuffer &cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
                              VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
                              VkPipelineStageFlags dstStage, VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT,
                              uint32_t mipLevel = 0, uint32_t arrayLayer = 0)
     {
-        VkImageMemoryBarrier b{};
+        VkImageMemoryBarrier b;
         b.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         b.pNext                           = nullptr;
         b.srcAccessMask                   = srcAccess;
@@ -234,12 +237,12 @@ namespace SF::Engine
         vkCmdPipelineBarrier(cmd, srcStage, dstStage, 0, 0, nullptr, 0, nullptr, 1, &b);
     }
 
-    inline void ImageArrayBarrier(VkCommandBuffer cmd, VkImage image, VkImageLayout oldLayout, VkImageLayout newLayout,
-                                  VkAccessFlags srcAccess, VkAccessFlags dstAccess, VkPipelineStageFlags srcStage,
-                                  VkPipelineStageFlags dstStage, uint32_t layerCount,
+    inline void ImageArrayBarrier(const CommandBuffer &cmd, VkImage image, VkImageLayout oldLayout,
+                                  VkImageLayout newLayout, VkAccessFlags srcAccess, VkAccessFlags dstAccess,
+                                  VkPipelineStageFlags srcStage, VkPipelineStageFlags dstStage, uint32_t layerCount,
                                   VkImageAspectFlags aspect = VK_IMAGE_ASPECT_COLOR_BIT)
     {
-        VkImageMemoryBarrier b{};
+        VkImageMemoryBarrier b;
         b.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
         b.pNext                           = nullptr;
         b.srcAccessMask                   = srcAccess;
@@ -261,6 +264,7 @@ namespace SF::Engine
     class Cubemap : public Image
     {
     public:
+        [[nodiscard]] std::type_index GetTypeIndex() const { return typeid(Cubemap); }
         /**
          * Creates a new cubemap image from file.
          * @param filename The file to load the image from.
@@ -333,8 +337,6 @@ namespace SF::Engine
         [[nodiscard]] const std::filesystem::path &GetFilename() const { return filename; }
         [[nodiscard]] const std::string &GetFileSuffix() const { return fileSuffix; }
         [[nodiscard]] const std::vector<std::string> &GetFileSides() const { return fileSides; }
-        [[nodiscard]] bool IsAnisotropic() const { return anisotropic; }
-        [[nodiscard]] bool IsMipmap() const { return mipmap; }
         [[nodiscard]] uint32_t GetComponents() const { return components; }
 
     private:
@@ -344,10 +346,7 @@ namespace SF::Engine
         std::string fileSuffix;
         // +X, -X, +Y, -Y, +Z, -Z
         std::vector<std::string> fileSides = {"Right", "Left", "Top", "Bottom", "Back", "Front"};
-
-        bool anisotropic;
-        bool mipmap;
-        uint32_t components = 0;
+        uint32_t components                = 0;
     };
 
     /**
@@ -431,21 +430,17 @@ namespace SF::Engine
          * @param layerCount The amount of layers contained in the pixels.
          * @param baseArrayLayer The first layer to copy into.
          */
-        void SetPixels(const uint8_t *pixels, uint32_t layerCount, uint32_t baseArrayLayer);
+        void SetPixels(const uint8_t *pixels, uint32_t layerCount, uint32_t baseArrayLayer) const;
 
         [[nodiscard]] std::type_index GetTypeIndex() const { return typeid(Image2d); }
 
         [[nodiscard]] const std::filesystem::path &GetFilename() const { return filename; }
-        [[nodiscard]] bool IsAnisotropic() const { return anisotropic; }
-        [[nodiscard]] bool IsMipmap() const { return mipmap; }
         [[nodiscard]] uint32_t GetComponents() const { return components; }
 
         void Serialize(XMLNode &node) const override
         {
             Image::Serialize(node);
             node.SetAttribute("filename", filename.string());
-            node.SetAttribute("anisotropic", anisotropic);
-            node.SetAttribute("mipmap", mipmap);
         }
 
         void Deserialize(const XMLNode &node) override
@@ -454,8 +449,6 @@ namespace SF::Engine
             std::string f;
             node.GetAttribute("filename", f);
             filename = f;
-            node.GetAttribute("anisotropic", anisotropic);
-            node.GetAttribute("mipmap", mipmap);
         }
 
     private:
@@ -469,8 +462,6 @@ namespace SF::Engine
         static uint32_t BytesPerPixelForFormat(VkFormat format);
 
         std::filesystem::path filename;
-        bool anisotropic;
-        bool mipmap;
         uint32_t components = 0;
     };
 
@@ -481,6 +472,7 @@ namespace SF::Engine
     {
         SF_RTTI(Image2dArray, Image)
     public:
+        [[nodiscard]] std::type_index GetTypeIndex() const { return typeid(Image2dArray); }
         /**
          * Creates a new array of 2D images.
          * @param extent The images extent in pixels.
@@ -526,27 +518,10 @@ namespace SF::Engine
          */
         void SetPixels(const uint8_t *pixels, uint32_t arrayLayer);
 
-        [[nodiscard]] bool IsAnisotropic() const { return anisotropic; }
-        [[nodiscard]] bool IsMipmap() const { return mipmap; }
-
         // Image2dArray
-        void Serialize(XMLNode &node) const override
-        {
-            Image::Serialize(node);
-            node.SetAttribute("anisotropic", anisotropic);
-            node.SetAttribute("mipmap", mipmap);
-        }
+        void Serialize(XMLNode &node) const override { Image::Serialize(node); }
 
-        void Deserialize(const XMLNode &node) override
-        {
-            Image::Deserialize(node);
-            node.GetAttribute("anisotropic", anisotropic);
-            node.GetAttribute("mipmap", mipmap);
-        }
-
-    private:
-        bool anisotropic;
-        bool mipmap;
+        void Deserialize(const XMLNode &node) override { Image::Deserialize(node); }
     };
 
     /**
@@ -584,22 +559,17 @@ namespace SF::Engine
 
         [[nodiscard]] std::type_index GetTypeIndex() const { return typeid(Image3d); }
 
-        [[nodiscard]] bool IsAnisotropic() const { return anisotropic_; }
-        [[nodiscard]] bool IsMipmap() const { return mipmap_; }
-
         void Serialize(XMLNode &node) const override
         {
             Image::Serialize(node);
-            node.SetAttribute("anisotropic", anisotropic_);
-            node.SetAttribute("mipmap", mipmap_);
             node.SetAttribute("voxelSize", static_cast<int>(voxelSize_));
         }
 
         void Deserialize(const XMLNode &node) override
         {
             Image::Deserialize(node);
-            node.GetAttribute("anisotropic", anisotropic_);
-            node.GetAttribute("mipmap", mipmap_);
+            node.GetAttribute("anisotropic", anisotropic);
+            node.GetAttribute("mipmap", mipmap);
             int vs;
             node.GetAttribute("voxelSize", vs);
             voxelSize_ = static_cast<size_t>(vs);
@@ -608,9 +578,6 @@ namespace SF::Engine
     private:
         void InternalCreate();
         void Upload(const uint8_t *voxels, size_t voxelSize);
-
-        bool anisotropic_;
-        bool mipmap_;
         size_t voxelSize_ = 0;
     };
 
@@ -621,6 +588,7 @@ namespace SF::Engine
     {
         SF_RTTI(ImageDepth, Image)
     public:
+        [[nodiscard]] std::type_index GetTypeIndex() const { return typeid(ImageDepth); }
         explicit ImageDepth(const UVec2 &extent, VkSampleCountFlagBits samples = VK_SAMPLE_COUNT_1_BIT);
     };
 

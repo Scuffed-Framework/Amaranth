@@ -1,9 +1,9 @@
 #pragma once
+#include <Core/ConstructorManagement.hpp>
 #include <Gui/ImGui/ocornut/imgui_impl_vulkan.h>
 #include <Rendering/Camera/Camera.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/RenderSystem.hpp>
-#include <UtilityClasses/NoCopy.hpp>
 #include <array>
 #include <memory>
 #include <optional>
@@ -68,8 +68,7 @@ namespace SF::Engine
         vp->SetDesiredExtent(avail);
 
         // awful. just awful.
-        ImGui::Image(ImTextureRef(reinterpret_cast<ImTextureID>(vp->GetImGuiTexture())),
-                     ImGui::GetContentRegionAvail());
+        ImGui::Image(ImTextureRef(reinterpret_cast<uint64_t>(vp->GetImGuiTexture())), ImGui::GetContentRegionAvail());
         ImGui::End();
     }
 } // namespace SF::Engine

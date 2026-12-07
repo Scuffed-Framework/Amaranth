@@ -1,5 +1,5 @@
 #pragma once
-#include <UtilityClasses/RegistryBase.hpp>
+#include <Core/RegistryBase.hpp>
 #include <concepts>
 #include <memory>
 #include <ranges>

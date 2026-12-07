@@ -1,7 +1,7 @@
 #ifndef OBJECT_HPP
 #define OBJECT_HPP
 
-#include <UtilityClasses/UUID.hpp>
+#include <Core/UUID.hpp>
 
 namespace SF::Engine
 {

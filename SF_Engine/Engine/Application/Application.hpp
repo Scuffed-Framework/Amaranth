@@ -25,9 +25,9 @@
     #undef minor
 #endif
 
+#include <Core/ConstructorManagement.hpp>
 #include <Engine/VersionSemantic.hpp>
 #include <Platform/PlatformIncludes.hpp>
-#include <UtilityClasses/NoCopy.hpp>
 
 #include <Engine/InitGame/AppInfo.hpp>
 #include <Engine/Log/Log.hpp>

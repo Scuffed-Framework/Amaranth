@@ -55,7 +55,6 @@ namespace SF::Engine
         shader.Close();
 
         auto shaderAsset       = AssetController::Get()->RegisterAsset<ShaderAsset>(name);
-        shaderAsset->type      = AssetType::Shader;
         shaderAsset->assetPath = path;
         shaderAsset->SaveMeta();
 

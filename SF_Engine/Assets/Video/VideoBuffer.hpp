@@ -1,7 +1,7 @@
 #pragma once
 #include <Assets/AssetTraits.hpp>
+#include <Core/StreamFactory.hpp>
 #include <LowLevel/FileSystem/File.hpp>
-#include <UtilityClasses/StreamFactory.hpp>
 
 #include <dav1d/dav1d.h>
 

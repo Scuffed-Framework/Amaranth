@@ -116,7 +116,7 @@ namespace SF::Engine
 
         // stupid shit
         renderer->OnRecordViewports().Add(
-                [this](VkCommandBuffer cmd, std::size_t frameIndex)
+                [this](const CommandBuffer &cmd, std::size_t frameIndex)
                 {
                     for (const auto &vp: viewports)
                     {

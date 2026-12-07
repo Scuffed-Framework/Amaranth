@@ -1,12 +1,12 @@
 #include "OceanClipmapMesh.hpp"
-#include <Rendering/Mesh/Vertex.hpp> // SF::Engine::PatchVertex
+#include <Rendering/Visuals/Mesh/Vertex.hpp> // SF::Engine::PatchVertex
 #include <cmath>
 #include <cstring>
 
 namespace SF::Engine
 {
-    OceanClipmapMesh::OceanClipmapMesh(uint32_t ringCount, float baseExtent, uint32_t patchCount)
-        : ringCount_(ringCount), baseExtent_(baseExtent), patchCount_(patchCount)
+    OceanClipmapMesh::OceanClipmapMesh(uint32_t ringCount, float baseExtent, uint32_t patchCount) :
+        ringCount_(ringCount), baseExtent_(baseExtent), patchCount_(patchCount)
     {
         rings_.resize(ringCount_);
 
@@ -15,7 +15,7 @@ namespace SF::Engine
             // Ring 0: solid square [0, baseExtent].
             // Ring i>0: square annulus, outer = baseExtent * 2^(i+1),
             //           inner hole = baseExtent * 2^i (covered by ring i-1).
-            rings_[i].extent = baseExtent_ * static_cast<float>(1u << (i + 1));
+            rings_[i].extent    = baseExtent_ * static_cast<float>(1u << (i + 1));
             rings_[i].innerHole = (i == 0) ? 0.0f : baseExtent_ * static_cast<float>(1u << i);
 
             buildRingTopology(i);
@@ -28,16 +28,16 @@ namespace SF::Engine
     // annulus of patches.
     void OceanClipmapMesh::buildRingTopology(uint32_t ringIndex)
     {
-        Ring &ring = rings_[ringIndex];
+        Ring &ring           = rings_[ringIndex];
         const uint32_t gridW = patchCount_ + 1;
-        const uint32_t n = patchCount_;
+        const uint32_t n     = patchCount_;
 
         // Hole spans the central holeFrac fraction of the grid (in patch
         // units), centered. holeFrac = innerHole / extent.
-        const float holeFrac = (ring.extent > 0.0f) ? (ring.innerHole / ring.extent) : 0.0f;
+        const float holeFrac       = (ring.extent > 0.0f) ? (ring.innerHole / ring.extent) : 0.0f;
         const uint32_t holePatches = static_cast<uint32_t>(std::round(holeFrac * static_cast<float>(n)));
-        const uint32_t holeStart = (n - holePatches) / 2;
-        const uint32_t holeEnd = holeStart + holePatches; // [holeStart, holeEnd) excluded
+        const uint32_t holeStart   = (n - holePatches) / 2;
+        const uint32_t holeEnd     = holeStart + holePatches; // [holeStart, holeEnd) excluded
 
         std::vector<uint32_t> indices;
         indices.reserve(n * n * 4);
@@ -46,9 +46,7 @@ namespace SF::Engine
         {
             for (uint32_t col = 0; col < n; ++col)
             {
-                if (ringIndex > 0 &&
-                    row >= holeStart && row < holeEnd &&
-                    col >= holeStart && col < holeEnd)
+                if (ringIndex > 0 && row >= holeStart && row < holeEnd && col >= holeStart && col < holeEnd)
                 {
                     continue; // skip patches inside the hole, covered by inner ring
                 }
@@ -65,41 +63,31 @@ namespace SF::Engine
             }
         }
 
-        ring.indexCount = static_cast<uint32_t>(indices.size());
+        ring.indexCount  = static_cast<uint32_t>(indices.size());
         ring.vertexCount = gridW * gridW;
 
         ring.indexBuffer = std::make_unique<Buffer>(
-            sizeof(uint32_t) * indices.size(),
-            VK_BUFFER_USAGE_INDEX_BUFFER_BIT,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
-            std::as_bytes(std::span(indices)));
+                sizeof(uint32_t) * indices.size(), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, std::as_bytes(std::span(indices)));
 
         // Allocate vertex buffer (filled by RegenerateAt before first draw).
         std::vector<PatchVertex> vertices(ring.vertexCount);
         ring.vertexBuffer = std::make_unique<Buffer>(
-            sizeof(PatchVertex) * vertices.size(),
-            VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
-            std::as_bytes(std::span(vertices)));
+                sizeof(PatchVertex) * vertices.size(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
+                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, std::as_bytes(std::span(vertices)));
     }
 
-    void OceanClipmapMesh::writeRingVertices(uint32_t ringIndex,
-                                             const Vec3 &origin,
-                                             const Vec3 &tangentU,
-                                             const Vec3 &tangentV,
-                                             const Vec3 &planetCenter,
-                                             float planetRadius)
+    void OceanClipmapMesh::writeRingVertices(uint32_t ringIndex, const Vec3 &origin, const Vec3 &tangentU,
+                                             const Vec3 &tangentV, const Vec3 &planetCenter, float planetRadius)
     {
-        Ring &ring = rings_[ringIndex];
+        Ring &ring           = rings_[ringIndex];
         const uint32_t gridW = patchCount_ + 1;
-        const uint32_t n = patchCount_;
+        const uint32_t n     = patchCount_;
 
         const float extent = ring.extent;
-        const float half = extent * 0.5f;
-        const float step = extent / static_cast<float>(n);
-        const float invN = 1.0f / static_cast<float>(n);
+        const float half   = extent * 0.5f;
+        const float step   = extent / static_cast<float>(n);
+        const float invN   = 1.0f / static_cast<float>(n);
 
         std::vector<PatchVertex> vertices(ring.vertexCount);
 
@@ -110,14 +98,14 @@ namespace SF::Engine
                 const float localX = -half + static_cast<float>(col) * step;
                 const float localZ = -half + static_cast<float>(row) * step;
 
-                const Vec3 flatPos = origin + tangentU * localX + tangentV * localZ;
-                const Vec3 dir = normalize(flatPos - planetCenter);
+                const Vec3 flatPos   = origin + tangentU * localX + tangentV * localZ;
+                const Vec3 dir       = normalize(flatPos - planetCenter);
                 const Vec3 spherePos = planetCenter + dir * planetRadius;
 
                 PatchVertex &v = vertices[row * gridW + col];
-                v.position = spherePos;
-                v.uv = Vec2(static_cast<float>(col) * invN, static_cast<float>(row) * invN);
-                v.normal = dir;
+                v.position     = spherePos;
+                v.uv           = Vec2(static_cast<float>(col) * invN, static_cast<float>(row) * invN);
+                v.normal       = dir;
             }
         }
 
@@ -128,13 +116,11 @@ namespace SF::Engine
         ring.vertexBuffer->UnmapMemory();
     }
 
-    void OceanClipmapMesh::RegenerateAt(const Vec3 &cameraPos,
-                                        const Vec3 &planetCenter,
-                                        float planetRadius)
+    void OceanClipmapMesh::RegenerateAt(const Vec3 &cameraPos, const Vec3 &planetCenter, float planetRadius)
     {
-        Vec3 up = cameraPos - planetCenter;
+        Vec3 up           = cameraPos - planetCenter;
         const float upLen = glm::length(up);
-        up = (upLen < 1e-5f) ? Vec3(0.0f, 1.0f, 0.0f) : (up / upLen);
+        up                = (upLen < 1e-5f) ? Vec3(0.0f, 1.0f, 0.0f) : (up / upLen);
 
         const Vec3 surfacePoint = planetCenter + up * planetRadius;
 
@@ -151,9 +137,9 @@ namespace SF::Engine
 
     void OceanClipmapMesh::Draw(const CommandBuffer &cmd) const
     {
-        for (const Ring &ring : rings_)
+        for (const Ring &ring: rings_)
         {
-            VkBuffer vb = ring.vertexBuffer->GetBuffer();
+            VkBuffer vb      = ring.vertexBuffer->GetBuffer();
             VkDeviceSize off = 0;
             vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &off);
             vkCmdBindIndexBuffer(cmd, ring.indexBuffer->GetBuffer(), 0, VK_INDEX_TYPE_UINT32);
