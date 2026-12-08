@@ -74,6 +74,10 @@ class SfEngineConan(ConanFile):
         # Cryptography
         self.requires("libsodium/cci.20220430")
 
+        # Compression
+        self.requires("lz4/1.11.1")
+        self.requires("zstd/1.6.0")
+
         # Vulkan
         self.requires("spirv-reflect/1.4.313.0")
         self.requires("spirv-cross/1.4.313.0")

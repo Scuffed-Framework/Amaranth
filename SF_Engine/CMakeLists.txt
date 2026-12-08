@@ -65,6 +65,8 @@ find_package(TIFF REQUIRED)
 find_package(mimalloc REQUIRED)
 find_package(Angelscript REQUIRED)
 find_package(Tracy REQUIRED)
+find_package(lz4 REQUIRED)
+find_package(zstd REQUIRED)
 
 #
 # Sources
@@ -270,6 +272,8 @@ target_link_libraries(SF_Engine PUBLIC
         mimalloc-static
         Angelscript::angelscript
         Tracy::TracyClient
+        LZ4::lz4_static
+        zstd::libzstd_static
 )
 
 if (TARGET SDL3::SDL3-shared)
