@@ -1,8 +1,6 @@
 #pragma once
+#include <3rdPartyLibs/KTXParse.hpp>
 #include <Assets/Bitmaps/Bitmap.hpp>
-
-// ktxparse 0.1.0 (https://github.com/sevmeyer/ktxparse). Adjust the include path to wherever the header lives.
-#include "KTXParse.hpp"
 
 #include <algorithm>
 #include <bit>
