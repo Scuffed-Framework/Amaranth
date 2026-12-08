@@ -23,7 +23,6 @@
 
 namespace SF::Engine
 {
-
     struct UniformInfo
     {
         uint32_t binding;

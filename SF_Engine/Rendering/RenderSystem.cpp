@@ -82,6 +82,7 @@ namespace SF::Engine
         PreShutdown();
         vkDestroyPipelineCache(*logicalDevice, pipelineCache, nullptr);
         vmaDestroyAllocator(alloc);
+        computeCommandPool.reset();
         commandPools.clear();
         for (const auto &perSurfaceBuffer: perSurfaceBuffers)
         {
@@ -217,7 +218,7 @@ namespace SF::Engine
             if (acquireResult == VK_ERROR_DEVICE_LOST)
             {
                 Log::Critical("[RenderSystem] VK_ERROR_DEVICE_LOST during AcquireNextImage; exiting immediately.");
-                _Exit(EXIT_FAILURE);
+                std::exit(EXIT_FAILURE);
             }
 
             if (acquireResult == VK_SUBOPTIMAL_KHR)
@@ -232,6 +233,9 @@ namespace SF::Engine
             Pipeline::Stage stage;
             bool wentStale = false;
 
+            if (id == 0) // async compute is per-frame state of the primary surface
+                renderer->GetFrameGraph().AsyncBeginFrame(perSurfaceBuffer->currentFrame, swapchain->GetImageCount());
+
             for (auto &renderStage: renderer->renderStages)
             {
                 ZoneScopedN("RenderStage record");
@@ -244,7 +248,29 @@ namespace SF::Engine
                 if (id == 0) // once per frame, not once per surface
                 {
                     ZoneScopedN("onRecordViewports");
-                    onRecordViewports.Broadcast(*commandBuffer, perSurfaceBuffer->currentFrame);
+                    onRecordViewports.Broadcast(*commandBuffer.get(), perSurfaceBuffer->currentFrame);
+                }
+
+                // Async compute: close a fork whose first consumer lives in this stage, then (below)
+                // open this stage's own. Joins come before the entry barriers so those run on the
+                // graphics queue with ownership back where it belongs.
+                if (id == 0)
+                {
+                    ZoneScopedN("FrameGraph.AsyncJoinAtStageEntry");
+                    renderer->GetFrameGraph().AsyncJoinAtStageEntry(stage.first, *commandBuffer);
+                }
+
+                // Layout transitions for graph-owned transient textures this stage uses. Must precede
+                // every PreRender() of the stage (compute passes read/write them in their planned layout).
+                {
+                    ZoneScopedN("FrameGraph.EmitStageEntryBarriers");
+                    renderer->GetFrameGraph().EmitStageEntryBarriers(stage.first, *commandBuffer);
+                }
+
+                if (id == 0)
+                {
+                    ZoneScopedN("FrameGraph.AsyncFork");
+                    renderer->GetFrameGraph().AsyncFork(stage.first, *commandBuffer);
                 }
 
                 {
@@ -256,6 +282,11 @@ namespace SF::Engine
                     }
                 }
                 stage.second = 0;
+
+                // A fork whose planned consumer never ran its PreRender (disabled pass) still has to
+                // be closed before this stage's render scope begins.
+                if (id == 0)
+                    renderer->GetFrameGraph().AsyncEndOfSweep(stage.first, *commandBuffer);
 
                 // Frame-graph-driven resource barriers: this is the only point guaranteed to run
                 // after every PreRender() for this render stage (compute dispatches, etc.) and
@@ -276,13 +307,13 @@ namespace SF::Engine
 
                 {
                     ZoneScopedN("PassManager.RenderStage");
-                    for (const auto &subpass: renderStage->GetSubpasses())
+                    const auto &subpassList = renderStage->GetSubpasses();
+                    for (uint32_t spIndex = 0; spIndex < subpassList.size(); ++spIndex)
                     {
-                        stage.second = subpass.GetBinding();
+                        stage.second = subpassList[spIndex].GetBinding();
+                        renderStage->BeginSubpass(*commandBuffer, *swapchain, spIndex);
                         renderer->PassManager.RenderStage(stage, *commandBuffer);
-
-                        if (subpass.GetBinding() != renderStage->GetSubpasses().back().GetBinding())
-                            vkCmdNextSubpass(*commandBuffer, VK_SUBPASS_CONTENTS_INLINE);
+                        renderStage->EndSubpass(*commandBuffer, spIndex);
                     }
                 }
 
@@ -314,63 +345,7 @@ namespace SF::Engine
 
     std::string RenderSystem::StrVkResult(const VkResult result)
     {
-        switch (result)
-        {
-            case VK_SUCCESS:
-                return "Success";
-            case VK_NOT_READY:
-                return "A fence or query has not yet completed";
-            case VK_TIMEOUT:
-                return "A wait operation has not completed in the specified time";
-            case VK_EVENT_SET:
-                return "An event is signaled";
-            case VK_EVENT_RESET:
-                return "An event is unsignaled";
-            case VK_INCOMPLETE:
-                return "A return array was too small for the result";
-            case VK_ERROR_OUT_OF_HOST_MEMORY:
-                return "A host memory allocation has failed";
-            case VK_ERROR_OUT_OF_DEVICE_MEMORY:
-                return "A device memory allocation has failed";
-            case VK_ERROR_INITIALIZATION_FAILED:
-                return "Initialization of an object could not be completed for "
-                       "implementation-specific reasons";
-            case VK_ERROR_DEVICE_LOST:
-                return "The logical or physical device has been lost";
-            case VK_ERROR_MEMORY_MAP_FAILED:
-                return "Mapping of a memory object has failed";
-            case VK_ERROR_LAYER_NOT_PRESENT:
-                return "A requested layer is not present or could not be loaded";
-            case VK_ERROR_EXTENSION_NOT_PRESENT:
-                return "A requested extension is not supported";
-            case VK_ERROR_FEATURE_NOT_PRESENT:
-                return "A requested feature is not supported";
-            case VK_ERROR_INCOMPATIBLE_DRIVER:
-                return "The requested version of Vulkan is not supported by the driver or is "
-                       "otherwise incompatible";
-            case VK_ERROR_TOO_MANY_OBJECTS:
-                return "Too many objects of the type have already been created";
-            case VK_ERROR_FORMAT_NOT_SUPPORTED:
-                return "A requested format is not supported on this device";
-            case VK_ERROR_SURFACE_LOST_KHR:
-                return "A surface is no longer available";
-            case VK_SUBOPTIMAL_KHR:
-                return "A swapchain no longer matches the surface properties exactly, but can "
-                       "still be used";
-            case VK_ERROR_OUT_OF_DATE_KHR:
-                return "A surface has changed in such a way that it is no longer compatible with "
-                       "the swapchain";
-            case VK_ERROR_INCOMPATIBLE_DISPLAY_KHR:
-                return "The display used by a swapchain does not use the same presentable image "
-                       "layout";
-            case VK_ERROR_NATIVE_WINDOW_IN_USE_KHR:
-                return "The requested window is already connected to a VkSurfaceKHR, or to some "
-                       "other non-Vulkan API";
-            case VK_ERROR_VALIDATION_FAILED_EXT:
-                return "A validation layer found an error";
-            default:
-                return "Unknown Vulkan error";
-        }
+        return std::string(Reflection::enum_name<VkResult>(result));
     }
 
     void RenderSystem::CheckVkResult(const VkResult result)
@@ -435,6 +410,14 @@ namespace SF::Engine
         if (const auto it = commandPools.find(threadId); it != commandPools.end())
             return it->second;
         return commandPools.emplace(threadId, make_shared<CommandPool>(threadId)).first->second;
+    }
+
+    const std::shared_ptr<CommandPool> &RenderSystem::GetComputeCommandPool()
+    {
+        if (!computeCommandPool)
+            computeCommandPool =
+                    std::make_shared<CommandPool>(std::this_thread::get_id(), logicalDevice->GetComputeFamily());
+        return computeCommandPool;
     }
 
     void RenderSystem::CreatePipelineCache()
@@ -626,6 +609,8 @@ namespace SF::Engine
         viewport.height     = static_cast<float>(scExtent.height);
         viewport.minDepth   = 0.0f;
         viewport.maxDepth   = 1.0f;
+        // Viewport/scissor are dynamic state and persist across the vkCmdBeginRendering scopes of
+        // this stage's subpasses, same as they did across vkCmdNextSubpass.
         vkCmdSetViewport(*commandBuffer, 0, 1, &viewport);
 
         VkRect2D scissor = {};
@@ -633,16 +618,9 @@ namespace SF::Engine
         scissor.extent   = renderArea.extent;
         vkCmdSetScissor(*commandBuffer, 0, 1, &scissor);
 
-        const auto &clearValues = renderStage.GetClearValues();
-
-        VkRenderPassBeginInfo renderPassBeginInfo = {};
-        renderPassBeginInfo.sType                 = VK_STRUCTURE_TYPE_RENDER_PASS_BEGIN_INFO;
-        renderPassBeginInfo.renderPass            = *renderStage.GetRenderpass();
-        renderPassBeginInfo.framebuffer           = renderStage.GetActiveFramebuffer(swapchain->GetActiveImageIndex());
-        renderPassBeginInfo.renderArea            = renderArea;
-        renderPassBeginInfo.clearValueCount       = static_cast<uint32_t>(clearValues.size());
-        renderPassBeginInfo.pClearValues          = clearValues.data();
-        vkCmdBeginRenderPass(*commandBuffer, &renderPassBeginInfo, VK_SUBPASS_CONTENTS_INLINE);
+        // Attachment layout transitions (UNDEFINED -> *_ATTACHMENT_OPTIMAL). The actual
+        // vkCmdBeginRendering happens per subpass in Update().
+        renderStage.BeginStage(*commandBuffer, *swapchain);
 
         return true;
     }
@@ -655,19 +633,29 @@ namespace SF::Engine
         const auto &perSurfaceBuffer = perSurfaceBuffers[surfaceId];
         const auto &commandBuffer    = perSurfaceBuffer->commandBuffers[perSurfaceBuffer->currentFrame];
 
-        vkCmdEndRenderPass(*commandBuffer);
+        // Last subpass already ended its rendering scope; transition attachments to their
+        // resting layouts (SHADER_READ_ONLY / DEPTH_STENCIL_READ_ONLY / PRESENT_SRC).
+        renderStage.EndStage(*commandBuffer, *swapchain);
 
         if (!renderStage.HasSwapchain())
             return;
+
+        // Last stage of the frame: no async work may still be in flight past the final submission.
+        if (surfaceId == 0)
+            renderer->GetFrameGraph().AsyncFinish(*commandBuffer);
 
         const uint32_t imageIndex = swapchain->GetActiveImageIndex();
 
         {
             ZoneScopedN("CommandBuffer End+Submit");
             commandBuffer->End();
-            commandBuffer->Submit(perSurfaceBuffer->presentCompletes[perSurfaceBuffer->currentFrame],
-                                  perSurfaceBuffer->renderCompletes[imageIndex],
-                                  perSurfaceBuffer->flightFences[perSurfaceBuffer->currentFrame]);
+            // vkQueueSubmit2 path: also carries any timeline waits left by an async-compute join.
+            const SemaphoreOp acquire{perSurfaceBuffer->presentCompletes[perSurfaceBuffer->currentFrame], 0,
+                                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
+            const SemaphoreOp rendered{perSurfaceBuffer->renderCompletes[imageIndex], 0,
+                                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
+            commandBuffer->SubmitOps({&acquire, 1}, {&rendered, 1},
+                                     perSurfaceBuffer->flightFences[perSurfaceBuffer->currentFrame]);
         }
 
         VkResult presentResult;
@@ -683,7 +671,7 @@ namespace SF::Engine
         } else if (presentResult == VK_ERROR_DEVICE_LOST)
         {
             Log::Critical("[RenderSystem] VK_ERROR_DEVICE_LOST during QueuePresent; exiting immediately.");
-            _Exit(EXIT_FAILURE);
+            std::exit(EXIT_FAILURE);
         } else if (presentResult != VK_SUCCESS)
         {
             CheckVkResult(presentResult);

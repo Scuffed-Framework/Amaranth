@@ -2,9 +2,9 @@
 
 #include <memory>
 
+#include <Core/ConstructorManagement.hpp>
 #include <Engine/Log/Log.hpp>
 #include "System.hpp"
-#include "UtilityClasses/NoCopy.hpp"
 
 namespace SF::Engine
 {
@@ -16,7 +16,7 @@ namespace SF::Engine
          * @tparam T The System type.
          * @return If the System exists.
          */
-        template <typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
+        template<typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
         bool Has() const
         {
             const auto it = systems.find(TypeInfo<System>::GetTypeId<T>());
@@ -29,7 +29,7 @@ namespace SF::Engine
          * @tparam T The System type.
          * @return The System.
          */
-        template <typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
+        template<typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
         T *Get() const
         {
             auto it = systems.find(TypeInfo<System>::GetTypeId<T>());
@@ -48,7 +48,7 @@ namespace SF::Engine
          * @tparam T The System type.
          * @param system The System.
          */
-        template <typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
+        template<typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
         void Add(std::unique_ptr<T> &&system)
         {
             // Remove previous System, if it exists.
@@ -64,7 +64,7 @@ namespace SF::Engine
          * Removes a System.
          * @tparam T The System type.
          */
-        template <typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
+        template<typename T, typename = std::enable_if_t<std::is_convertible_v<T *, System *>>>
         void Remove()
         {
             const auto typeId = TypeInfo<System>::GetTypeId<T>();
@@ -83,16 +83,15 @@ namespace SF::Engine
          * @tparam Func The function type.
          * @param func The function to pass each System into, System object and System ID.
          */
-        template <typename Func>
+        template<typename Func>
         void ForEach(Func &&func)
         {
-            for (auto &[typeId, system] : systems)
+            for (auto &[typeId, system]: systems)
             {
                 try
                 {
                     func(typeId, system.get());
-                }
-                catch (const std::exception &e)
+                } catch (const std::exception &e)
                 {
                     Log::Error("{}", e.what());
                 }
@@ -103,4 +102,4 @@ namespace SF::Engine
         /// List of all Systems.
         std::unordered_map<TypeId, std::unique_ptr<System>> systems;
     };
-}
+} // namespace SF::Engine

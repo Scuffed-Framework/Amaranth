@@ -1,7 +1,7 @@
 #pragma once
 /*
-Compile-time reflection, no external deps (C++17, MSVC / Clang / GCC).
-    1. Type names            SF::Reflect::TypeName<T>(), StaticTypeId<T>()
+Compile-time reflection, no external deps (C++20, MSVC / Clang / GCC).
+    1. Type names            SF::Reflection::TypeName<T>(), StaticTypeId<T>()
     2. Enum reflection       enum_count / enum_values / enum_names / enum_name /
                             enum_cast / enum_index / enum_contains / enum_for_each
     3. Flag enums            enum_flags_name / enum_flags_cast
@@ -9,25 +9,30 @@ Compile-time reflection, no external deps (C++17, MSVC / Clang / GCC).
 
     enum class Blend : uint8_t { Opaque, Alpha, Additive };
 
-    static_assert(SF::Reflect::enum_count<Blend>() == 3);
-    constexpr auto n = SF::Reflect::enum_name(Blend::Alpha);      // "Alpha"
-    auto b = SF::Reflect::enum_cast<Blend>("Additive");           // optional<Blend>
-    auto c = SF::Reflect::enum_cast<Blend>(1);                    // optional<Blend>, Alpha
+    static_assert(SF::Reflection::enum_count<Blend>() == 3);
+    constexpr auto n = SF::Reflection::enum_name(Blend::Alpha);      // "Alpha"      (value -> name)
+    constexpr auto m = SF::Reflection::enum_name<Blend::Alpha>();    // "Alpha"      (compile-time, any value)
+    auto b = SF::Reflection::enum_cast<Blend>("Additive");           // optional<Blend>
+    auto c = SF::Reflection::enum_cast<Blend>(1);                    // optional<Blend>, Alpha
 
-Values are discovered by probing a range (default -128..128, or 0..128 for
-unsigned underlying types). Widen/narrow it per enum BEFORE first use:
+Dense enums (fixed underlying type): values are discovered by probing a range (default -128..128, or 0..128
+for unsigned underlying types). Widen/narrow it per enum BEFORE first use:
 
     SF_ENUM_RANGE(MyEnum, 0, 1024)
 
-Bit-flag enums: probes every bit instead of a numeric range.
+Plain enums ("enum Foo { A, B }", "typedef enum { A, B } Foo;") work too. Their valid value range is detected
+automatically (up to 127), because probing outside an enum's own value range is not a constant expression.
+For larger values, vouch for a range yourself: SF_ENUM_RANGE(Foo, 0, N).
+
+Sparse enums (VkFormat, VkResult, VkStructureType...): list the enumerators, names come from the compiler.
+
+    SF_ENUM_VALUES(VkFormat, VK_FORMAT_UNDEFINED, VK_FORMAT_R8G8B8A8_UNORM, ...)
+
+Bit-flag enums: probes every bit instead of a numeric range. Must have a fixed underlying type.
 
     enum class Usage : uint32_t { None = 0, Vertex = 1, Index = 2, Uniform = 4 };
     SF_ENUM_FLAGS(Usage)
     enum_flags_name(Usage::Vertex | Usage::Uniform)   // "Vertex|Uniform"
-
-Caveat (same as magic_enum unfortunately): plain "enum Foo { A, B }" with NO fixed
-underlying type makes probing values outside its range ill-formed on
-Clang/GCC. Prefer "enum class Foo : Type", or use SF_ENUM_RANGE(Foo, 0, N).
 
     struct Cloud
     {
@@ -37,8 +42,8 @@ Clang/GCC. Prefer "enum class Foo : Type", or use SF_ENUM_RANGE(Foo, 0, N).
        SF_FIELDS(SF_FIELD(m_scale), SF_FIELD(m_mips))
     };
 
-    SF::Reflect::for_each_field(cloud, [](string_view name, auto& v) { ... });
-    SF::Reflect::visit_field(cloud, "m_mips", [](auto& v) { v = 8; });
+    SF::Reflection::for_each_field(cloud, [](string_view name, auto& v) { ... });
+    SF::Reflection::visit_field(cloud, "m_mips", [](auto& v) { v = 8; });
 */
 #include "../RTTI/TypeId.hpp"
 
@@ -143,14 +148,89 @@ namespace SF::Reflection
         return TypeId(Detail::Fnv1a(TypeName<std::decay_t<T>>()));
     }
 
+    namespace Detail
+    {
+        // `enum class` and `enum Foo : int` accept `Foo{underlyingValue}`; a plain `enum Foo { A, B }` does not.
+        template<typename E, bool = std::is_enum_v<E>>
+        struct HasFixedUnderlyingType : std::false_type
+        {
+        };
+
+        template<typename E>
+                struct HasFixedUnderlyingType<E, true> : std::bool_constant < requires(std::underlying_type_t<E> u)
+        {
+            E{u};
+        }>{};
+
+#if defined(__clang__)
+    #pragma clang diagnostic push
+    #pragma clang diagnostic ignored "-Wenum-constexpr-conversion"
+#endif
+        // True when static_cast<E>(V) is a valid constant expression. For enums without a fixed underlying type
+        // this is false for values outside the enum's value range (soft failure, not a hard error).
+        template<typename E, long long V>
+        inline constexpr bool IsValidEnumValue = requires {
+            typename std::integral_constant<std::underlying_type_t<E>,
+                                            static_cast<std::underlying_type_t<E>>(static_cast<E>(V))>;
+        };
+
+        // Largest valid (2^k - 1), capped at 127. The value range of a plain enum is [0, 2^M-1]
+        // (or [-2^M, 2^M-1] with negative enumerators).
+        template<typename E, int K = 1>
+        constexpr int ProbeHigh()
+        {
+            if constexpr (K > 7)
+                return (1 << 7) - 1;
+            else if constexpr (IsValidEnumValue<E, (1LL << K) - 1>)
+                return ProbeHigh<E, K + 1>();
+            else
+                return (1 << (K - 1)) - 1;
+        }
+#if defined(__clang__)
+    #pragma clang diagnostic pop
+#endif
+
+        template<typename E>
+        constexpr int DefaultMax()
+        {
+            if constexpr (HasFixedUnderlyingType<E>::value)
+                return 128;
+            else
+                return ProbeHigh<E>();
+        }
+
+        template<typename E>
+        constexpr int DefaultMin()
+        {
+            if constexpr (HasFixedUnderlyingType<E>::value)
+                return std::is_signed_v<std::underlying_type_t<E>> ? -128 : 0;
+            else if constexpr (IsValidEnumValue<E, -1>) // has negative enumerators: range is [-2^M, 2^M-1]
+                return -(ProbeHigh<E>() + 1);
+            else
+                return 0;
+        }
+    } // namespace Detail
+
     template<typename E>
     struct EnumRange
     {
-        using U                       = std::underlying_type_t<E>;
-        static constexpr int Min      = std::is_signed_v<U> ? -128 : 0;
-        static constexpr int Max      = 128; // inclusive
-        static constexpr bool IsFlags = false;
+        static constexpr int Min       = Detail::DefaultMin<E>();
+        static constexpr int Max       = Detail::DefaultMax<E>(); // inclusive
+        static constexpr bool IsFlags  = false;
+        static constexpr bool Explicit = false; // true when SF_ENUM_RANGE / SF_ENUM_FLAGS gave this enum its range
     };
+
+    // Explicit enumerator list for sparse enums (VkFormat, ...). Specialise via SF_ENUM_VALUES.
+    template<typename E>
+    struct EnumList
+    {
+        static constexpr bool Present = false;
+    };
+
+    // Every enum is reflectable: fixed-type enums are probed over their range, plain enums get an
+    // auto-detected range, sparse enums can supply an explicit list.
+    template<typename E>
+    inline constexpr bool IsEnumReflectable = std::is_enum_v<E>;
 
     namespace Detail
     {
@@ -209,6 +289,37 @@ namespace SF::Reflection
             return {{Candidate<E, I>()...}};
         }
 
+        // Names for an explicit SF_ENUM_VALUES list.
+        template<typename E, size_t... I>
+        constexpr std::array<std::string_view, sizeof...(I)> ListNames(std::index_sequence<I...>)
+        {
+            return {{EnumNameOf<EnumList<E>::Values[I]>()...}};
+        }
+
+        template<typename E>
+        constexpr auto CollectNames()
+        {
+            if constexpr (EnumList<E>::Present)
+                return ListNames<E>(std::make_index_sequence<EnumList<E>::Count>{});
+            else
+                return RawNames<E>(std::make_integer_sequence<int, CandidateCount<E>()>{});
+        }
+
+        template<typename E>
+        constexpr auto CollectValues()
+        {
+            if constexpr (EnumList<E>::Present)
+            {
+                std::array<E, EnumList<E>::Count> out{};
+                for (size_t i = 0; i < out.size(); ++i)
+                    out[i] = EnumList<E>::Values[i];
+                return out;
+            } else
+            {
+                return RawValues<E>(std::make_integer_sequence<int, CandidateCount<E>()>{});
+            }
+        }
+
         template<size_t N>
         constexpr size_t CountNamed(const std::array<std::string_view, N> &names)
         {
@@ -248,9 +359,8 @@ namespace SF::Reflection
         {
             static_assert(std::is_enum_v<E>, "enum reflection requires an enum type");
 
-            static constexpr int N          = CandidateCount<E>();
-            static constexpr auto AllNames  = RawNames<E>(std::make_integer_sequence<int, N>{});
-            static constexpr auto AllValues = RawValues<E>(std::make_integer_sequence<int, N>{});
+            static constexpr auto AllNames  = CollectNames<E>();
+            static constexpr auto AllValues = CollectValues<E>();
             static constexpr size_t Count   = CountNamed(AllNames);
             static constexpr auto Data      = Compact<E, Count>(AllValues, AllNames);
         };
@@ -330,12 +440,23 @@ namespace SF::Reflection
         return enum_index(value).has_value();
     }
 
+    // Runtime/constexpr value -> name. Needs the enum's values to be known (range, plain-enum detection or
+    // SF_ENUM_VALUES). Empty if the value isn't a named enumerator.
     template<typename E>
     constexpr std::string_view enum_name(E value) noexcept
     {
         if (auto i = enum_index(value))
             return enum_names<E>()[*i];
         return {};
+    }
+
+    // Compile-time enumerator -> name, no range or list needed: enum_name<VK_FORMAT_R8G8B8A8_UNORM>().
+    // Works for any value of any enum, including sparse ones like 1000156000.
+    template<auto V>
+    constexpr std::string_view enum_name() noexcept
+    {
+        static_assert(std::is_enum_v<decltype(V)>, "enum_name<V>() expects an enum value");
+        return Detail::EnumNameOf<V>();
     }
 
     template<typename E>
@@ -365,7 +486,7 @@ namespace SF::Reflection
         return static_cast<std::underlying_type_t<E>>(value);
     }
 
-    // f(E value, std::string_view name) for every enumerator, in value order.
+    // f(E value, std::string_view name) for every enumerator, in value order (list order for SF_ENUM_VALUES).
     template<typename E, typename F>
     constexpr void enum_for_each(F &&f)
     {
@@ -388,7 +509,7 @@ namespace SF::Reflection
         if (remaining == 0)
         {
             const auto n = enum_name(value);
-            return n.empty() ? std::string("0") : string(n);
+            return n.empty() ? std::string("0") : std::string(n);
         }
 
         std::string out;
@@ -456,7 +577,7 @@ namespace SF::Reflection
         template<typename O>
         constexpr decltype(auto) Get(O &&obj) const
         {
-            return forward<O>(obj).*ptr;
+            return std::forward<O>(obj).*ptr;
         }
     };
 
@@ -469,7 +590,7 @@ namespace SF::Reflection
     template<typename... Fs>
     constexpr auto MakeFields(Fs... fs)
     {
-        return make_tuple(fs...);
+        return std::make_tuple(fs...);
     }
 
     namespace Detail
@@ -500,8 +621,8 @@ namespace SF::Reflection
     constexpr void for_each_field_info(F &&f)
     {
         static_assert(HasFields<T>, "Type has no SF_FIELDS declared.");
-        apply([&](const auto &...fi) { (void) (f(fi), ...); },
-              std::remove_cv_t<std::remove_reference_t<T>>::RTTI_Fields());
+        std::apply([&](const auto &...fi) { (void) (f(fi), ...); },
+                   std::remove_cv_t<std::remove_reference_t<T>>::RTTI_Fields());
     }
 
     // f(string_view name, FieldRef value) for each field.
@@ -509,8 +630,8 @@ namespace SF::Reflection
     constexpr void for_each_field(T &&obj, F &&f)
     {
         static_assert(HasFields<T>, "Type has no SF_FIELDS declared.");
-        apply([&](const auto &...fi) { (f(fi.name, fi.Get(obj)), ...); },
-              std::remove_cv_t<std::remove_reference_t<T>>::RTTI_Fields());
+        std::apply([&](const auto &...fi) { (f(fi.name, fi.Get(obj)), ...); },
+                   std::remove_cv_t<std::remove_reference_t<T>>::RTTI_Fields());
     }
 
     // Calls f(FieldRef) on the field called "name". Returns false if none matches.
@@ -519,9 +640,9 @@ namespace SF::Reflection
     {
         static_assert(HasFields<T>, "Type has no SF_FIELDS declared.");
         bool found = false;
-        apply([&](const auto &...fi)
-              { ((fi.name == name ? (void) ((void) f(fi.Get(obj)), found = true) : (void) 0), ...); },
-              std::remove_cv_t<std::remove_reference_t<T>>::RTTI_Fields());
+        std::apply([&](const auto &...fi)
+                   { ((fi.name == name ? (void) ((void) f(fi.Get(obj)), found = true) : (void) 0), ...); },
+                   std::remove_cv_t<std::remove_reference_t<T>>::RTTI_Fields());
         return found;
     }
 } // namespace SF::Reflection
@@ -529,27 +650,40 @@ namespace SF::Reflection
 // Set the probe range for an enum. Place at global scope, before first use.
 #define SF_ENUM_RANGE(EnumType, MinValue, MaxValue)                                                                    \
     template<>                                                                                                         \
-    struct SF::Reflect::EnumRange<EnumType>                                                                            \
+    struct SF::Reflection::EnumRange<EnumType>                                                                         \
     {                                                                                                                  \
-        static constexpr int Min      = (MinValue);                                                                    \
-        static constexpr int Max      = (MaxValue);                                                                    \
-        static constexpr bool IsFlags = false;                                                                         \
+        static constexpr int Min       = (MinValue);                                                                   \
+        static constexpr int Max       = (MaxValue);                                                                   \
+        static constexpr bool IsFlags  = false;                                                                        \
+        static constexpr bool Explicit = true;                                                                         \
     };
 
-// Mark an enum as a bit-flag enum. Place at global scope, before first use.
+// Mark an enum as a bit-flag enum (needs a fixed underlying type). Place at global scope, before first use.
 #define SF_ENUM_FLAGS(EnumType)                                                                                        \
     template<>                                                                                                         \
-    struct SF::Reflect::EnumRange<EnumType>                                                                            \
+    struct SF::Reflection::EnumRange<EnumType>                                                                         \
     {                                                                                                                  \
-        static constexpr int Min      = 0;                                                                             \
-        static constexpr int Max      = 0;                                                                             \
-        static constexpr bool IsFlags = true;                                                                          \
+        static constexpr int Min       = 0;                                                                            \
+        static constexpr int Max       = 0;                                                                            \
+        static constexpr bool IsFlags  = true;                                                                         \
+        static constexpr bool Explicit = true;                                                                         \
+    };
+
+// Sparse enums (VkFormat, VkResult, ...): list the enumerators explicitly; names come from the compiler.
+// Place at global scope, before first use.
+#define SF_ENUM_VALUES(EnumType, ...)                                                                                  \
+    template<>                                                                                                         \
+    struct SF::Reflection::EnumList<EnumType>                                                                          \
+    {                                                                                                                  \
+        static constexpr bool Present      = true;                                                                     \
+        static constexpr EnumType Values[] = {__VA_ARGS__};                                                            \
+        static constexpr size_t Count      = sizeof(Values) / sizeof(Values[0]);                                       \
     };
 
 // Inside a class that has SF_TYPE_INFO / SF_RTTI / SF_RTTI_BASE:
 //   SF_FIELDS(SF_FIELD(m_a), SF_FIELD(m_b))
-#define SF_FIELD(member) ::SF::Reflect::MakeField(#member, &RTTI_ThisType::member)
+#define SF_FIELD(member) ::SF::Reflection::MakeField(#member, &RTTI_ThisType::member)
 
 #define SF_FIELDS(...)                                                                                                 \
 public:                                                                                                                \
-    static constexpr auto RTTI_Fields() { return ::SF::Reflect::MakeFields(__VA_ARGS__); }
+    static constexpr auto RTTI_Fields() { return ::SF::Reflection::MakeFields(__VA_ARGS__); }

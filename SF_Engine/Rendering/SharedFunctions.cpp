@@ -4,11 +4,11 @@
 #include <Engine/Engine.hpp>
 
 #include <Platform/Windowing/WindowManager.hpp>
-#include <Rendering/Lighting/LightManager.hpp>
 #include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
+#include <Rendering/Visuals/Lighting/LightManager.hpp>
 
 #include <Math/BasicMath.hpp>
-#include <Math/Time/Time.hpp>
+#include <Math/Time.hpp>
 #include <Scene/SceneManager.hpp>
 
 
@@ -18,12 +18,12 @@ namespace SF::Engine
     {
         if (SceneManager::Get()->IsSceneStarted())
         {
-            auto lights = SceneManager::Get()->GetScene()->GetAllLights(SceneManager::Get()->GetScene());
+            auto lights = SceneManager::Get()->GetScene()->GetLights();
 
             if (lights.empty())
                 return Vec3(0.0f);
 
-            return normalize(lights[0]->GetComponent<Light>()->direction);
+            return normalize(lights[0]->direction);
         } else
         {
             return Vec3(0, 1, 0);
@@ -32,12 +32,12 @@ namespace SF::Engine
 
     float GetMainDirectionalLightIntensity()
     {
-        auto lights = SceneManager::Get()->GetScene()->GetAllLights(SceneManager::Get()->GetScene());
+        auto lights = SceneManager::Get()->GetScene()->GetLights();
 
         if (lights.empty())
             return 0.0f;
 
-        return lights[0]->GetComponent<Light>()->intensity;
+        return lights[0]->intensity;
     }
 
     // TODO: Get current window

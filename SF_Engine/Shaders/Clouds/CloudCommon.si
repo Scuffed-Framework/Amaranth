@@ -1,40 +1,88 @@
 #ifndef VOLUMETRIC_CLOUD_COMMON_GLSL
 #define VOLUMETRIC_CLOUD_COMMON_GLSL
 
-#define kAmbientScale 0.2
+// ---------------------------------------------------------------------------------------------------------------------------
+// Nubis^3 style shading: three separate terms that are summed (see cloudShadeNubis3)
+//   DIRECT   : Beer-Lambert on the sun ray x dual-lobe Henyey-Greenstein (silver lining), thin skin darkened by the powder term
+//   MULTI    : octaves n>=1 of the Wrenninge series (light that has bounced inside the cloud), weighted by an in-scatter
+//              PROBABILITY so thin rims/wisps get none of it (the "powder"/dark-edge look) and the body gets the diffuse glow
+//   AMBIENT  : height gradient, ground bounce at the base -> sky at the top, occluded by the cloud above the sample
+// ---------------------------------------------------------------------------------------------------------------------------
+#define kAmbientScale 0.35 // sky ambient gain (takram: skyLightScale)
 #define kAmbientSaturation 0.4 // 0 = grey ambient, 1 = raw sky colour. Clouds scatter near-white; raw sky ambient is what tinted the rims cyan
+#define kGroundAlbedo 0.25     // bounce from the ground onto the cloud base (x the multi-scatter LUT at the camera)
 
-#define kSkyMsExition 0.5
 #define kLightStepMul 1.6 // light-ray step growth (flower: cloudLightStepMul). First step ~35m, 8 steps reach ~2.4km
-#define kGroundOcc 0.5
 #define kCloudExposure 0.35 // tune: overall cloud brightness. Composite.shader tonemaps with 1-exp(-rgb*kCloudExposure); the aerial-perspective term is pre-divided by this so it lands on the sky's exposure-1 curve.
-// Dual-lobe Henyey-Greenstein (octave 0). MS octave n scales both eccentricities by c^n (Wrenninge), so the lobes widen with each octave.
-#define kPhaseForwardG 0.7
-#define kPhaseBackwardG -0.25
-#define kPhaseForwardMix 0.6 // weight of the forward lobe
+
+// Dual-lobe Henyey-Greenstein. MS octave n scales both eccentricities by (1-c)^n (Wrenninge), so the lobes widen with each octave.
+#define kPhaseForwardG 0.8     // narrow forward lobe: the silver lining / corona round the sun
+#define kPhaseBackwardG -0.3   // broad back lobe: front-lit brightness
+#define kPhaseForwardMix 0.3   // weight of the forward lobe
+
+// Powder (takram): radiance *= 1 - scale * exp(-extinction * exponent). Per-sample and driven by the LOCAL extinction, so only genuinely
+// thin wisps/rims are darkened; dense cloud is untouched. (The old odSun-based powder and the in-scatter-probability edge scaling darkened
+// every sunlit surface sample, which is what made the sides and edges dark.)
+#define kPowderScale 0.6
+#define kPowderExponent 150.0
+
+// Noise filtering. The base/detail volumes are 128^3 and carry a mip chain; the mip sampled follows the march step so features
+// finer than the step are averaged out instead of aliasing into per-pixel noise.
+#define kCloudNoiseRes 128.0
+#define kNoiseLodBias 1.0        // base noise: 0 = exactly step-matched (softest), higher = sharper but noisier
+#define kDetailLodBias 1.5       // detail noise: sharper than the base so the puffs survive at normal step sizes (2.25 was prickly)
+#define kCoarseNoiseMargin 0.15  // added to the base noise in the coarse search sample so it never under-reports cloud
+#define kDetailBandCells 2.0     // = kDetailFreq0 in DetailNoise.shader: cells per tile of the dominant detail band
+#define kDetailFadeStart 0.75    // detail is full strength until step = this many detail wavelengths ...
+#define kDetailFadeSpan 2.0      // ... and gone this many wavelengths later (was gone at 1.5 wavelengths total: puffs vanished past ~250 m steps)
 #define kMaxMsOctaves 8
+
+// Curl noise: a divergence-free swirl that displaces the base AND detail lookups so billows roll/curl instead of sitting on the
+// noise lattice. Strength is kCloud.cloudCurlNoiseScale (0 = off). It fades out once a step is wider than the swirl wavelength.
+#define kCurlTilesPerKm 1.5            // curl texture tiles per km (CurlNoise.shader: 4/8/16 cells per tile)
+#define kCurlBaseStrengthKm 0.05       // displacement of the base shape lookup, km per unit curl
+#define kCurlDetailStrengthKm 0.03     // displacement of the detail lookup, km per unit curl
+// 1 = structured volume sampling (shared world-space sample planes), 0 = plain per-pixel jittered stepping
+#define kUseStructuredSampling 1
+#define kCurlWavelengthMetres (1000.0 / (kCurlTilesPerKm * 4.0))
+
 // Variable-step view march (HZD-style): step length grows with distance (constant screen-space footprint) and the march
 // SEARCHES with kCoarseStepMul x steps (shape-only density) until it finds cloud, then switches to fine steps, reverting to
 // coarse after kFineToCoarseEmpty consecutive empty fine samples.
 #define kStepGrowth 0.05
 #define kCoarseStepMul 2.0
 #define kFineToCoarseEmpty 6u
+#define kCoarseIterMul 3u       // coarse search steps are cheap (no lighting), so the loop may run this x stepCount iterations; only FINE steps count against stepCount
+#define kMinTransmittance 0.08  // below this the ray is treated as opaque (smooth snap to 0): thick cloud must not show what is behind it
 // HZD light march: cone-jittered samples (soft shadows) + one long-range sample (large-scale shadows between bulges)
-#define kLightConeSpread 0.25
+#define kLightConeSpread 0.15 // was 0.25: wider cones read as per-pixel shading noise until the temporal pass converges
 #define kFarShadowWeight 0.5
 // HZD detail erosion: remap(base, detail * kDetailErosion * exp(-coverage * 0.75), 1, 0, 1)
-#define kDetailErosion 0.35
+#define kDetailErosion 0.5
 // cloudMap returns a 0..1 shape value; scene units are metres, so scale to a physical per-metre
 // extinction (~0.01-0.05 for cumulus). Without this a single step is already fully opaque.
-#define kExtinctionPerMetre 0.02 // was 0.006: with plain Beer on the view ray that left cumulus translucent (1 km of average cloud was only od ~2-4)
+#define kExtinctionPerMetre 0.02
 // Pushes the soft density ramp toward 1 so the body of a cloud is solid and only the rim stays soft. Monotonic, so the coarse
 // (no-erosion) search sample is still an upper bound.
-#define kDensityContrast 1.6
+#define kDensityContrast 1.8
 #define kCloudSunIlluminance 40.0 // = atmosphereParams.sunIntensity. Scales BOTH the direct sun term and the multi-scatter LUT terms (the LUT is per unit illuminance)
+// Sun gain for cloud lighting only. 1.0 now that the phase is a normalised dual-lobe HG (the old 2.5 compensated for a much dimmer phase
+// and drove sunlit surfaces into the tonemap shoulder, which is what made every rim look blown out).
+#define kCloudSunBoost 2.0
+
+// 2D ("fake") layer. It is placed on a shell at this fraction of the cloud layer (cumulus mass sits low in the layer) and stands in for
+// the part of every ray that lies beyond the real<->fake fade distance (kCloud.FadeDistance2d / fadeSmoothDist).
+#define kTwoDLayerHeight 0.3
+#define kTwoDSlantMax 6.0       // cap on (path length through the layer / layer thickness): grazing rays through a column are optically thicker
+
+// Shading debug: 0 = combined | 1 = direct only | 2 = multi-scatter only | 3 = ambient only  (the four panels of the Nubis^3 breakdown)
+#define CLOUD_SHADING_DEBUG 0
 // Lighting debug (shows the term at the first cloud hit, alpha 0 so it overlays opaquely; values are HDR):
-// 0 off | 1 sun visibility | 2 ambientLit | 3 groundLit | 4 skyBackgroundColor | 5 sun term (unshadowed, *phase) | 6 optical depth/5 | 7 upScaleColor | 8 sunDirection (rgb = xyz*0.5+0.5)
-// 10 full MS sun term (octave sum, powder on octave 0) | 11 sky MS visibility sum/4
+// 0 off | 1 sun visibility | 2 ambient term | 3 ground ambient | 4 skyBackgroundColor | 5 direct term | 6 optical depth/5 | 7 upScaleColor | 8 sunDirection (rgb = xyz*0.5+0.5)
+// 9 quadrants (TL ambient, TR multi, BL direct, BR sky) | 10 multi-scatter term | 11 sky visibility
 #define CLOUD_LIGHT_DEBUG 0
+// Aerial-perspective isolation: 0 = normal | 1 = ONLY the cloud's AP term (what the sky-coloured rim is made of) | 2 = cloud lighting only, no AP
+#define CLOUD_AP_DEBUG 0
 #include "../Atmosphere/Atmosphere.si"
 #include "../Common/Camera.si"
 
@@ -67,8 +115,9 @@ Texture3D<float> inDetailNoise;
 [[vk::binding(8, 0)]]
 Texture2D<float4> inWeatherTexture;
 
+// rgb = tileable curl vector (0.5 = zero), see CurlNoise.shader
 [[vk::binding(9, 0)]]
-Texture2D<float> inCloudCurlNoise;
+Texture2D<float4> inCloudCurlNoise;
 
 [[vk::binding(10, 0)]]
 Texture2D<float4> inTransmittanceLut;
@@ -166,13 +215,13 @@ struct CloudUBO
 
     float cloudDetailScale;
     float cloudBaseNoiseScale;
-    float cloudCurlNoiseScale;
+    float cloudCurlNoiseScale; // curl displacement strength (0 = off)
 
     float cloudWeatherUVScale;
     float precipitationBias;
-    float FadeDistance2d;
-    float fadeSmoothDist;
-    
+    float FadeDistance2d;      // metres from the camera where the real (volumetric) clouds START fading into the 2D layer
+    float fadeSmoothDist;      // metres over which that fade happens (real clouds are gone at FadeDistance2d + fadeSmoothDist)
+
     float2 Wind;
     float Speed;
     float unused;
@@ -182,11 +231,138 @@ struct CloudUBO
     float msContribution;     // b: energy weight per octave
     float msPhaseAttenuation; // c: eccentricity falloff per octave, g_n = g * (1 - c)^n
     float msOctaves;
+
+    // 2D <-> volumetric altitude crossfade (metres above sea level, see getVolumetricsFadeout) and 2D column sample count
+    float transitionStartAltitude;
+    float transitionEndAltitude;
+    float twoDColumnSamples;
+    float reserved0;
 };
 
 float saturate(float x) { return clamp(x, 0.0, 1.0); }
 float3 saturate(float3 x) { return clamp(x, 0.0, 1.0); }
 float mean(float3 x) { return (x.x + x.y + x.z) / 3.0; }
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Catmull-Rom filtering (MJP's 9-tap bilinear version, as in takram's catmullRomSampling.glsl). Sharper than bilinear for the history
+// fetch and the quarter-res upsample: bilinear blurs a little every frame and the history accumulates that blur.
+// ---------------------------------------------------------------------------------------------------------------------------
+float4 textureCatmullRom(Texture2D<float4> tex, float2 uv)
+{
+    uint texW, texH;
+    tex.GetDimensions(texW, texH);
+    const float2 texSize = float2(texW, texH);
+
+    const float2 samplePos = uv * texSize;
+    const float2 texPos1 = floor(samplePos - 0.5) + 0.5;
+    const float2 f = samplePos - texPos1;
+
+    const float2 w0 = f * (-0.5 + f * (1.0 - 0.5 * f));
+    const float2 w1 = 1.0 + f * f * (-2.5 + 1.5 * f);
+    const float2 w2 = f * (0.5 + f * (2.0 - 1.5 * f));
+    const float2 w3 = f * f * (-0.5 + 0.5 * f);
+
+    const float2 w12 = w1 + w2;
+    const float2 offset12 = w2 / w12;
+
+    const float2 texPos0 = (texPos1 - 1.0) / texSize;
+    const float2 texPos3 = (texPos1 + 2.0) / texSize;
+    const float2 texPos12 = (texPos1 + offset12) / texSize;
+
+    float4 result = float4(0.0, 0.0, 0.0, 0.0);
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos0.x, texPos0.y), 0) * (w0.x * w0.y);
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos12.x, texPos0.y), 0) * (w12.x * w0.y);
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos3.x, texPos0.y), 0) * (w3.x * w0.y);
+
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos0.x, texPos12.y), 0) * (w0.x * w12.y);
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos12.x, texPos12.y), 0) * (w12.x * w12.y);
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos3.x, texPos12.y), 0) * (w3.x * w12.y);
+
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos0.x, texPos3.y), 0) * (w0.x * w3.y);
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos12.x, texPos3.y), 0) * (w12.x * w3.y);
+    result += tex.SampleLevel(linearClampEdgeSampler, float2(texPos3.x, texPos3.y), 0) * (w3.x * w3.y);
+
+    return max(result, 0.0); // the negative lobes can undershoot; colour/alpha are never negative
+}
+
+// ---------------------------------------------------------------------------------------------------------------------------
+// Structured Volume Sampling (https://github.com/huwb/volsample, via takram's structuredSampling.glsl).
+// Instead of every ray taking its own randomly-offset samples (per-pixel noise), each ray picks one of a few fixed plane
+// orientations (icosahedron vertices, chosen by a per-pixel random number) and takes its samples exactly where it crosses the
+// planes of that orientation, spaced `period` apart and anchored in WORLD space. Neighbouring rays with the same orientation sample
+// the same planes, so they agree with each other and the remaining error is smooth/structured instead of white noise. The plane
+// phase moves every frame so the temporal pass averages it out. Periods are quantised to powers of two, so coarse planes are a
+// subset of fine planes (the coarse -> fine switch re-uses the same samples).
+// ---------------------------------------------------------------------------------------------------------------------------
+void svsIcosahedralVertices(float3 direction, out float3 v1, out float3 v2, out float3 v3)
+{
+    const float a = 0.85065080835204;   // phi / sqrt(2 + phi)
+    const float b = 0.5257311121191336; // 1 / sqrt(2 + phi)
+    const float kT = 0.6180339887498948;
+    const float kT2 = 0.38196601125010515;
+    const float3 absD = abs(direction);
+    const float selector1 = dot(absD, float3(1.0, kT2, -kT));
+    const float selector2 = dot(absD, float3(-kT, 1.0, kT2));
+    const float selector3 = dot(absD, float3(kT2, -kT, 1.0));
+    v1 = selector1 > 0.0 ? float3(a, b, 0.0) : float3(-b, 0.0, a);
+    v2 = selector2 > 0.0 ? float3(0.0, a, b) : float3(a, -b, 0.0);
+    v3 = selector3 > 0.0 ? float3(b, 0.0, a) : float3(0.0, a, -b);
+    const float3 octantSign = sign(direction);
+    v1 *= octantSign;
+    v2 *= octantSign;
+    v3 *= octantSign;
+}
+
+void svsSwapIfBigger(inout float4 a, inout float4 b)
+{
+    if (a.w > b.w)
+    {
+        const float4 t = a;
+        a = b;
+        b = t;
+    }
+}
+
+// jitter in [0,1): picks one of the three nearest icosahedron vertices, weighted toward the closest to the ray.
+float3 svsStructureNormal(float3 direction, float jitter)
+{
+    float3 a, b, c;
+    svsIcosahedralVertices(direction, a, b, c);
+
+    const float3 base = float3(0.5, 0.5, 1.0);
+    float4 aw = float4(a, dot(a, base));
+    float4 bw = float4(b, dot(b, base));
+    float4 cw = float4(c, dot(c, base));
+    svsSwapIfBigger(aw, bw);
+    svsSwapIfBigger(bw, cw);
+    svsSwapIfBigger(aw, bw);
+    a = aw.xyz;
+    b = bw.xyz;
+    c = cw.xyz;
+
+    float3 w = exp(float3(dot(a, direction), dot(b, direction), dot(c, direction)) * 40.0);
+    w = w / (w.x + w.y + w.z);
+    return jitter < w.x ? a : (jitter < w.x + w.y ? b : c);
+}
+
+// Distance along the ray (> tCur) of the next plane crossing. s(t) = s0 + t * NoD is the ray's coordinate along the plane normal;
+// planes sit at phase + m * period.
+float svsNextT(float tCur, float period, float s0, float NoD, float phase)
+{
+    const float sCur = s0 + tCur * NoD - phase;
+    const float m = NoD > 0.0 ? floor(sCur / period + 0.05) + 1.0 : ceil(sCur / period - 0.05) - 1.0; // 0.05: a sample that sits on a plane up to float rounding (~0.5 m at planet radius) must not pick the same plane again
+    return (m * period + phase - s0) / NoD;
+}
+
+// Next sample distance after t for a desired step dtDesired. With structured sampling the step is the next crossing of the planes whose
+// spacing is dtDesired rounded to a power of two (so the ray step is period / |N.D|); otherwise a plain step.
+float svsAdvance(float t, float dtDesired, bool useSVS, float s0, float NoD, float phase)
+{
+    if (!useSVS)
+        return t + dtDesired;
+    const float period = exp2(floor(log2(max(dtDesired, 1.0)) + 0.5));
+    return max(svsNextT(t, period, s0, NoD, phase), t + 0.25 * period);
+}
 
 float3 safeNormalize(float3 v, float3 fallback)
 {
@@ -262,29 +438,28 @@ float3 cloudTypeGradient(float type, float normalizeHeight)
 }
 
 float getUniformPhase() { return 1.0 / (4.0 * 3.14159265); }
-// VoL = dot(viewDir, sunDir): +1 means looking INTO the sun (forward scatter / silver lining)
-// Dual-lobe HG for MS octave n. eccScale = (1 - c)^n (1.0 = the real single-scatter phase).
-float cloudPhaseOctave(float VoL, float eccScale)
+
+float hgPhase(float eccentricity, float viewDirDotLight)
 {
-    return lerp(hgPhase(kPhaseBackwardG * eccScale, VoL), hgPhase(kPhaseForwardG * eccScale, VoL), kPhaseForwardMix);
+    return (1.0 - eccentricity * eccentricity) / (4.0 * 3.14159265358979 * pow(1.0 + eccentricity * eccentricity
+                                                     - 2.0 * eccentricity * viewDirDotLight, 3.0/2.0));
 }
 
-float cloudPhase(float VoL)
+// Draine phase: HG with an extra cos^2 term (better back-scatter for larger spherical droplets).
+float drainePhase(float nu, float g, float alpha)
 {
-    return cloudPhaseOctave(VoL, 1.0);
+    const float g2 = g * g;
+    const float numerator = (1.0 - g2) * (1.0 + alpha * nu * nu);
+    const float bottomTerm = 1.0 + g2 - 2.0 * g * nu;
+    const float denominator = pow(max(bottomTerm, 1e-6), 1.5) * (1.0 + alpha * (1.0 + 2.0 * g2) / 3.0) * 4.0 * 3.14159265;
+    return numerator / denominator;
 }
 
-float dualLobPhase(float forward, float backward, float mixFactor, float VoL)
+// Dual-lobe Henyey-Greenstein, normalised (integrates to 1 over the sphere). VoL = dot(viewDir, sunDir): +1 means looking INTO the
+// sun (forward scatter / silver lining). ecc scales both eccentricities: 1 = the real single-scatter phase, ->0 = isotropic.
+float cloudDualLobePhase(float VoL, float ecc)
 {
-    float phase = (1.0 - mixFactor) * (1.0 + forward * VoL) / (4.0 * 3.14159);
-    phase += mixFactor * (1.0 + backward * VoL) / (4.0 * 3.14159);
-    return phase;
-}
-
-float hgPhase(float g, float cosTheta)
-{
-    float denom = 1.0 + g * g - 2.0 * g * cosTheta;
-    return (1.0 - g * g) / (4.0 * 3.14159 * denom * sqrt(denom));
+    return lerp(hgPhase(kPhaseBackwardG * ecc, VoL), hgPhase(kPhaseForwardG * ecc, VoL), kPhaseForwardMix);
 }
 
 float rayleighPhase(float cosTheta)
@@ -292,17 +467,17 @@ float rayleighPhase(float cosTheta)
     return 3.0 * (1.0 + cosTheta * cosTheta) / (16.0 * 3.14159);
 }
 
-float getPowderEffect(float depth, float height, float VoL)
+// Mip level whose texel is about one march step wide. tilesPerKm = noise tiles per km (cloudBaseNoiseScale / cloudDetailScale).
+float cloudNoiseLod(float footprintMetres, float tilesPerKm, float lodBias)
 {
-    float r = VoL * 0.5 + 0.5;
-    r = r * r;
-    height = height * (1.0 - r) + r;
-    return depth * height;
+    const float texelMetres = 1000.0 / (max(tilesPerKm, 1e-4) * kCloudNoiseRes);
+    return clamp(log2(max(footprintMetres, 1e-3) / texelMetres) - lodBias, 0.0, 6.0);
 }
 
 // posMeter: world position in METERS (absolute from planet center)
 // normalizeHeight: 0=cloud bottom, 1=cloud top
-float cloudMapEx(float3 posMeter, float normalizeHeight, bool coarse)
+// footprint: march step length in metres at this sample; picks the noise mip and fades the detail/curl that the step can't resolve
+float cloudMapEx(float3 posMeter, float normalizeHeight, bool coarse, float footprint)
 {
     const float kCoverage = kCloud.cloudCoverage;
     const float kDensity = kCloud.cloudDensityScale;
@@ -318,19 +493,40 @@ float cloudMapEx(float3 posMeter, float normalizeHeight, bool coarse)
     float2 sampleUv = posKm.xz * kCloud.cloudWeatherUVScale;
     float4 weatherValue = inWeatherTexture.SampleLevel(linearRepeatSampler, sampleUv, 0);
 
-    float localCoverage = inCloudCurlNoise.SampleLevel(linearRepeatSampler, (kCloud.time * cloudSpeed * 50.0 + posMeter.xz) * 0.000001 + 0.5, 0).x;
-    localCoverage = saturate(localCoverage * 3.0 - 0.75) * 0.2;
+    // Large-scale coverage wobble (a second, much lower-frequency look-up of the weather map).
+    float localCoverage = 0.2 * inWeatherTexture.SampleLevel(linearRepeatSampler, sampleUv * 0.31 + 0.37, 0).x;
 
     // weather.x is now a contrast-stretched 0..1 (mean ~0.5); kCoverage*2 makes the slider's default 0.5 mean "average".
     float coverage = saturate(kCoverage * 2.0 * (localCoverage + weatherValue.x));
-    
+
     // weather.g = how tall this cloud is: stretch the type profile over [0, cloudTop] so towers and shallow cumulus coexist
     const float cloudTop = lerp(0.35, 1.0, weatherValue.g);
     const float hh = saturate(normalizeHeight / cloudTop);
-    float3 g = cloudTypeGradient(weatherValue.b, hh); 
-    float gradienShape = (weatherValue.b < 0.5 ? g.x : g.y) * remap(hh, 0.85, 1.0, 1.0, 0.0);
+    float3 g = cloudTypeGradient(weatherValue.b, hh);
+    // Rounded cumulus dome: the cap falls off like the top of a sphere (sqrt(1 - h^3)) instead of a linear ramp, so towers end in
+    // domes that the detail noise then turns into billows.
+    float gradienShape = (weatherValue.b < 0.5 ? g.x : g.y) * sqrt(saturate(1.0 - hh * hh * hh));
 
-    float basicNoise = inBasicNoise.SampleLevel(linearRepeatSampler, (posKm + windOffset) * float3(kCloud.cloudBaseNoiseScale), 0).x;
+    // CURL: displaces the base and detail look-ups. Same displacement for the coarse and the fine sample (it only depends on the
+    // position and the footprint), so the coarse search stays an upper bound of the fine sample.
+    float3 curl = float3(0.0, 0.0, 0.0);
+    {
+        const float curlFade = 1.0 - saturate(footprint / kCurlWavelengthMetres - 0.5);
+        if (kCloud.cloudCurlNoiseScale > 0.0 && curlFade > 0.0)
+        {
+            const float2 curlUv = (posKm.xz + windOffset.xz * 0.5) * kCurlTilesPerKm;
+            curl = (inCloudCurlNoise.SampleLevel(linearRepeatSampler, curlUv, 0).xyz * 2.0 - 1.0) * (kCloud.cloudCurlNoiseScale * curlFade);
+            // takram: turbulence is strongest at the cloud base and dies out higher up (keeps the tops clean, rolls the bottoms)
+            curl *= lerp(0.3, 1.0, 1.0 - saturate(normalizeHeight / 0.4));
+        }
+    }
+
+    float3 basePos = posKm + windOffset + curl * kCurlBaseStrengthKm;
+    float basicNoise = inBasicNoise.SampleLevel(linearRepeatMipFilterSampler, basePos * float3(kCloud.cloudBaseNoiseScale), cloudNoiseLod(footprint, kCloud.cloudBaseNoiseScale, kNoiseLodBias)).x;
+    // The coarse (search) sample must stay an UPPER bound of the fine one. Mip filtering averages the noise peaks away, so on its own
+    // it said "empty" where the fine sample was not, and the march skipped thin cloud tops: per-pixel noise and holes seen from above.
+    if (coarse)
+        basicNoise = saturate(basicNoise + kCoarseNoiseMargin);
     float basicCloudNoise = gradienShape * basicNoise;
 
     float basicCloudWithCoverage = coverage * remap(basicCloudNoise, 1.0 - coverage, 1, 0, 1);
@@ -339,22 +535,45 @@ float cloudMapEx(float3 posMeter, float normalizeHeight, bool coarse)
     float detailNoiseMixByHeight = 0.0;
     if (!coarse)
     {
-        float3 sampleDetailNoise = posKm - windOffset * 0.15;
-        float detailNoiseComposite = inDetailNoise.SampleLevel(linearRepeatSampler, sampleDetailNoise * kCloud.cloudDetailScale, 0).x;
-        detailNoiseMixByHeight = kDetailErosion * exp(-kCoverage * 0.75) * lerp(detailNoiseComposite, 1 - detailNoiseComposite, saturate(normalizeHeight * 10.0));
+        float3 sampleDetailNoise = posKm - windOffset * 0.15 + curl * kCurlDetailStrengthKm;
+        // Break the tiling (the repeating "cheeks"): the 3D detail tile is only ~500 m, so on a km-wide cloud the same pattern repeats
+        // visibly. Rotate the lookup off the base-noise grid (and off the curl/weather axes) and offset it per axis. NO position-dependent warp:
+        // warping by the base noise stretched the detail wherever that noise had a steep gradient (the "white slime" streaks).
+        {
+            const float cr = 0.8253, sr = 0.5646; // rotate xz by ~34 degrees
+            sampleDetailNoise.xz = float2(cr * sampleDetailNoise.x - sr * sampleDetailNoise.z, sr * sampleDetailNoise.x + cr * sampleDetailNoise.z);
+            sampleDetailNoise += float3(0.37, 0.61, 0.13);
+        }
+        // Detail finer than the step is undersampled and only turns into per-pixel noise: fade it out between kDetailFadeStart and
+        // kDetailFadeStart + kDetailFadeSpan detail wavelengths per step, regressing to its mean so the average density doesn't shift.
+        const float detailWavelength = 1000.0 / (max(kCloud.cloudDetailScale, 1e-4) * kDetailBandCells);
+        const float detailFade = 1.0 - saturate((footprint / detailWavelength - kDetailFadeStart) / kDetailFadeSpan);
+        float detailNoiseComposite = lerp(0.5,
+            inDetailNoise.SampleLevel(linearRepeatMipFilterSampler, sampleDetailNoise * kCloud.cloudDetailScale, cloudNoiseLod(footprint, kCloud.cloudDetailScale, kDetailLodBias)).x,
+            detailFade);
+        // Wispy bottom: erode where the detail noise is HIGH (leaves filaments) below ~30% height, billows (erode where it is low) above.
+        detailNoiseMixByHeight = kDetailErosion * exp(-kCoverage * 0.75) * lerp(detailNoiseComposite, 1 - detailNoiseComposite, remap(normalizeHeight, 0.05, 0.3, 0.0, 1.0));
     }
 
-    // Base: dense and sharply cut (was 0.01 + h*1.15 with a 10% ramp, which left a thin, translucent, soft underside).
+    // Base: there is NO planar bottom. The height at which cloud starts is shifted by the low-frequency base noise (+-5% of the layer, ~225 m),
+    // so the underside is irregular and fades out over ~8% of the layer instead of being cut by the layer shell. A flat cut is a visible
+    // plane (the "base plate") that shows up as a hard horizontal edge when you look at it from inside another cloud. A 3% ramp keeps the
+    // density exactly 0 on the shell itself, so the volume never ends on a surface. Both factors grow with the (coarse-biased) noise, so
+    // the coarse sample remains an upper bound of the fine one.
+    const float baseHeight = normalizeHeight + (basicNoise - 0.5) * 0.1;
     float densityShape = saturate(0.4 + normalizeHeight * 0.75) * kDensity *
-        remap(normalizeHeight, 0.0, 0.04, 0.0, 1.0) *
+        smoothstep(0.0, 0.08, baseHeight) * smoothstep(0.0, 0.03, normalizeHeight) *
         remap(normalizeHeight, 0.8, 1.0, 1.0, 0.0);
 
     float cloudDensity = saturate(remap(basicCloudWithCoverage, detailNoiseMixByHeight, 1.0, 0.0, 1.0) * kDensityContrast);
     return cloudDensity * densityShape * kExtinctionPerMetre;
 }
 
-float cloudMap(float3 posMeter, float normalizeHeight) { return cloudMapEx(posMeter, normalizeHeight, false); }
-float cloudMapCoarse(float3 posMeter, float normalizeHeight) { return cloudMapEx(posMeter, normalizeHeight, true); }
+float cloudMap(float3 posMeter, float normalizeHeight) { return cloudMapEx(posMeter, normalizeHeight, false, 0.0); }
+float cloudMapCoarse(float3 posMeter, float normalizeHeight) { return cloudMapEx(posMeter, normalizeHeight, true, 0.0); }
+// Step-aware variants (noise mip + detail/curl fade follow the step length)
+float cloudMapFP(float3 posMeter, float normalizeHeight, float footprint) { return cloudMapEx(posMeter, normalizeHeight, false, footprint); }
+float cloudMapCoarseFP(float3 posMeter, float normalizeHeight, float footprint) { return cloudMapEx(posMeter, normalizeHeight, true, footprint); }
 
 // HZD light-sample cone kernel: 6 roughly uniform unit vectors. Each light sample is pushed off the ray by kernel * distance *
 // kLightConeSpread, so the shadow is a cone instead of a line: soft shadows that the temporal reconstruction averages out.
@@ -382,7 +601,7 @@ float cloudLightOpticalDepth(float3 pos, float3 dir, int lightSteps, bool longRa
         const float d = travelled + 0.5 * stepL;
         float3 samplePos = pos + dir * d + kLightConeKernel[j % 6] * (d * kLightConeSpread);
         float normalizeHeight = (length(samplePos) - kCloud.cloudBottomRadius) / layerThickness;
-        od += cloudMap(samplePos, normalizeHeight) * stepL;
+        od += cloudMapFP(samplePos, normalizeHeight, stepL) * stepL;
         travelled += stepL;
         stepL *= kLightStepMul;
     }
@@ -394,40 +613,34 @@ float cloudLightOpticalDepth(float3 pos, float3 dir, int lightSteps, bool longRa
         const float d = 2.0 * travelled;
         float3 samplePos = pos + dir * d + kLightConeKernel[lightSteps % 6] * (d * kLightConeSpread);
         float normalizeHeight = (length(samplePos) - kCloud.cloudBottomRadius) / layerThickness;
-        od += cloudMap(samplePos, normalizeHeight) * (2.0 * travelled) * kFarShadowWeight;
+        od += cloudMapFP(samplePos, normalizeHeight, 2.0 * travelled) * (2.0 * travelled) * kFarShadowWeight;
     }
     return od;
 }
 
-// Beer-Powder (Schneider, HZD): E = 2 * exp(-d) * (1 - exp(-2d)) with d = optical depth along the LIGHT ray. exp(-d) is applied by
-// the octave sum; this is the (1 - exp(-2d)) powder factor. It darkens the thin, sun-facing skin where little light has had a
-// chance to scatter in, and only reads when looking AWAY from the sun, so it fades out toward the sun (silver lining wins there).
-float cloudPowder(float odSun, float VoL)
+// Powder (HZD "Beer-Powder" skin term): 0 on the very thin sun-facing skin, 1 once the light ray has seen ~0.6 optical depth. It only
+// reads when looking AWAY from the sun and fades out toward the sun (silver lining wins there). Never above 1: it only darkens.
+// Powder is gone from the sun-facing term: it lives in cloudShadeNubis3 now (takram formulation).
+float cloudPowder(float extinction)
 {
-    float r = saturate(VoL * 0.5 + 0.5);
-    r = r * r;
-    return lerp(2.0 * (1.0 - exp(-2.0 * odSun)), 1.0, r);
+    return 1.0 - kPowderScale * exp(-extinction * kPowderExponent);
 }
 
-// Wrenninge et al. multiple-scattering octaves (Sony Imageworks, Oz the Great and Powerful):
-//   L = sum_n  b^n * phase(g * (1-c)^n) * exp(-od * a^n)
+// Multi-scatter octaves n = 1..N-1 of the Wrenninge/Oz series (octave 0 is the DIRECT term, shaded with the real phase):
+//   L_ms = sum_{n>=1}  b^n * phase(ecc = (1-c)^n) * exp(-od * a^n)
 // a = attenuation (light penetrates deeper each octave), b = contribution (energy per octave), c = phase attenuation.
-// `powder` fully multiplies octave 0 and fades in progressively less on higher octaves (1/(1+n)): scattered-in light from deeper
-// octaves should still fill thin rims, just not as brightly as an unpowdered sum would.
-// Returns the phase-weighted sun visibility; multiply by the sun colour.
-float cloudMultiScatterSun(float od, float VoL, float powder)
+// Returns the phase-weighted sun visibility; multiply by the sun colour and the in-scatter probability.
+float cloudMultiScatterSun(float od, float VoL)
 {
     const int octaves = clamp((int)kCloud.msOctaves, 1, kMaxMsOctaves);
-    float a = 1.0;
-    float b = 1.0;
-    float ecc = 1.0;
+    float a = kCloud.msAttenuation;
+    float b = kCloud.msContribution;
+    float ecc = 1.0 - kCloud.msPhaseAttenuation;
     float L = 0.0;
 
-    for (int n = 0; n < octaves; n++)
+    for (int n = 1; n < octaves; n++)
     {
-        const float phase = cloudPhaseOctave(VoL, ecc);
-        const float beers = exp(-od * a);
-        L += b * phase * beers * lerp(1.0, powder, 1.0 / float(1 + n));
+        L += b * cloudDualLobePhase(VoL, ecc) * exp(-od * a);
 
         a *= kCloud.msAttenuation;
         b *= kCloud.msContribution;
@@ -436,21 +649,74 @@ float cloudMultiScatterSun(float od, float VoL, float powder)
     return L;
 }
 
-// Same octave series for the sky/ambient term: isotropic, so no phase and no powder.
+// Sky visibility for the ambient term: the same octave series, isotropic, NORMALISED so it is 1 in the open and falls toward 0 under
+// a thick cloud column.
 float cloudMultiScatterSky(float od)
 {
     const int octaves = clamp((int)kCloud.msOctaves, 1, kMaxMsOctaves);
     float a = 1.0;
     float b = 1.0;
     float L = 0.0;
+    float norm = 0.0;
 
     for (int n = 0; n < octaves; n++)
     {
         L += b * exp(-od * a);
+        norm += b;
         a *= kCloud.msAttenuation;
         b *= kCloud.msContribution;
     }
-    return L;
+    return L / max(norm, 1e-4);
+}
+
+float3 desaturateAmbient(float3 c)
+{
+    return lerp(dot(c, float3(0.2126, 0.7152, 0.0722)).xxx, c, kAmbientSaturation);
+}
+
+struct CloudShading
+{
+    float3 direct;
+    float3 multi;
+    float3 ambient;
+};
+
+// Nubis^3 / takram shading of one sample / one slab.
+//   odSun, odSky : optical depth from the sample toward the sun / toward the sky (radial up)
+//   sunRadiance  : sun illuminance x atmosphere transmittance to the sample
+//   skyAmb       : sky ambient colour (already scaled and desaturated), gndAmb: ground bounce colour (same)
+//   extinction   : local extinction (1/m), drives the powder term
+// DIRECT = octave 0 of the Wrenninge series, MULTI = octaves 1.., AMBIENT = sky gradient + ground bounce; all three x powder.
+CloudShading cloudShadeNubis3(float odSun, float odSky, float VoL, float3 sunRadiance, float3 skyAmb, float3 gndAmb,
+                              float normalizeHeight, float extinction)
+{
+    CloudShading s;
+    const float powder = cloudPowder(extinction);
+
+    // 1) DIRECT: Beer on the sun ray x dual-lobe HG.
+    s.direct = sunRadiance * (cloudDualLobePhase(VoL, 1.0) * exp(-odSun) * powder);
+
+    // 2) MULTI-SCATTER: octaves 1.. (each: less extinction, more isotropic phase).
+    s.multi = sunRadiance * (cloudMultiScatterSun(odSun, VoL) * powder);
+
+    // 3) AMBIENT: takram's "crude sky gradient" (half strength at the base -> full at the top) + ground bounce at the base.
+    const float h = saturate(normalizeHeight);
+    s.ambient = (skyAmb * (0.5 + 0.5 * h) + gndAmb * saturate(1.0 - 2.0 * h)) * powder;
+
+    return s;
+}
+
+float3 cloudCombineTerms(CloudShading s)
+{
+#if CLOUD_SHADING_DEBUG == 1
+    return s.direct;
+#elif CLOUD_SHADING_DEBUG == 2
+    return s.multi;
+#elif CLOUD_SHADING_DEBUG == 3
+    return s.ambient;
+#else
+    return s.direct + s.multi + s.ambient;
+#endif
 }
 
 // Aerial perspective between the camera and a cloud hit, from the same froxel volume the geometry path uses
@@ -501,6 +767,52 @@ void sampleCloudAerialPerspective(float2 uv, float dist, float3 camPos, float3 d
     outTransmit = transmit;
 }
 
+// Altitude crossfade between the volumetric march and the 2D layer. Ported from the reference's GetVolumetricsFadeout:
+// below transitionStart: volumetric only. The 2D layer is fully in by 25% of the way to transitionEnd, the volumetric layer
+// holds until 25% and is gone at transitionEnd. Above transitionEnd: 2D only (and the raymarch is skipped entirely).
+void getVolumetricsFadeout(float camAltitude, float startAltitude, float endAltitude,
+                           out float volumetricLayerFade, out float twoDimensionalLayerFade)
+{
+    const float transitionProgress = 1.0 - (camAltitude - startAltitude) / max(endAltitude - startAltitude, 1.0);
+    twoDimensionalLayerFade = clamp(4.0 * (1.0 - transitionProgress), 0.0, 1.0);
+    volumetricLayerFade = clamp(1.33 * transitionProgress, 0.0, 1.0);
+}
+
+// Optical depth of the cloud column through `up` (a direction from the planet centre): evenly spaced cloudMap samples between
+// cloud base and top. This is the whole "2D layer": the SAME density field the volumetric march uses, integrated along local
+// vertical instead of along the view ray, so the two layers show the same clouds and the crossfade is seamless.
+// footprint: noise-filter width in metres (distance dependent: the 2D layer is only used far away).
+float cloudColumnOpticalDepth(float3 up, int samples, float footprint)
+{
+    const float thickness = kCloud.cloudTopRadius - kCloud.cloudBottomRadius;
+    samples = clamp(samples, 2, 16);
+    float od = 0.0;
+    for (int k = 0; k < samples; k++)
+    {
+        const float h = (float(k) + 0.5) / float(samples);
+        od += cloudMapEx(up * (kCloud.cloudBottomRadius + h * thickness), h, false, footprint) * (thickness / float(samples));
+    }
+    return od;
+}
+
+// Iterations needed to march [t0, t1] with step = max(minStep, g * t): a linear phase at minStep until g*t overtakes it, then
+// geometric growth by (1 + g) per step.
+float cloudMarchStepsNeeded(float t0, float t1, float minStep, float g)
+{
+    const float tCross = minStep / g;
+    float t = t0;
+    float steps = 0.0;
+    if (t < tCross)
+    {
+        const float tLin = min(t1, tCross);
+        steps += (tLin - t) / minStep;
+        t = tLin;
+    }
+    if (t < t1)
+        steps += log(t1 / max(t, 1e-3)) / log(1.0 + g);
+    return steps;
+}
+
 float4 cloudColorCompute(
     CloudUBO cloud,
     AtmoUBO atmosphere,
@@ -517,15 +829,42 @@ float4 cloudColorCompute(
 
     lightingFog.w = -1.0;
 
-    float earthRadius = atmosphere.bottomRadius;
-    float radiusCloudStart = cloud.cloudBottomRadius;
-    float radiusCloudEnd = cloud.cloudTopRadius;
+    const float earthRadius = atmosphere.bottomRadius;
+    const float radiusCloudStart = cloud.cloudBottomRadius;
+    const float radiusCloudEnd = cloud.cloudTopRadius;
+    const float thickness = radiusCloudEnd - radiusCloudStart;
+    const float radiusTwoD = radiusCloudStart + kTwoDLayerHeight * thickness;
+    // metres -> engine/render units (kCam.viewProjection takes engine world units; every cloud distance here is in metres)
+    const float metresToRenderUnits = atmosphere.renderUnitRadius / atmosphere.bottomRadius;
 
-    float viewHeight = length(worldPos);
+    const float viewHeight = length(worldPos);
 
-    float tMin;
-    float tMax;
-    bool bEarlyOutCloud = false;
+    // 2D <-> volumetric crossfade by camera altitude above sea level.
+    float volumetricFade, twoDimensionalFade;
+    getVolumetricsFadeout(viewHeight - earthRadius, cloud.transitionStartAltitude, cloud.transitionEndAltitude,
+                          volumetricFade, twoDimensionalFade);
+
+    // Distance (metres) to the scene surface along this ray. The march is clipped here so geometry inside or in front of the
+    // layer is correctly covered by (and covers) cloud, instead of being skipped or seen straight through it.
+    float sceneDist = 1.0e30;
+    {
+        const float sceneZ = inDepth.SampleLevel(pointClampEdgeSampler, uv, 0).x;
+        if (sceneZ > 0.0)
+        {
+            const float4 vp = mul(atmosphere.invProj, float4(uv * 2.0 - 1.0, sceneZ, 1.0));
+            sceneDist = length(vp.xyz / vp.w) * (atmosphere.bottomRadius / atmosphere.renderUnitRadius);
+        }
+    }
+
+    // ---- Where does this ray cross the cloud layer? [tMin, tMax] ----
+    float tMin = 0.0;
+    float tMax = 0.0;
+    bool bLayerMiss = false;
+
+    // Camera under the planet surface: the layer is on the far side of the planet. Without this the march runs through the planet and
+    // draws clouds 100+ km away from underground.
+    if (viewHeight < earthRadius)
+        bLayerMiss = true;
 
     if (viewHeight < radiusCloudStart)
     {
@@ -533,7 +872,7 @@ float4 cloudColorCompute(
         float tEarth = raySphereIntersectNearest(worldPos, worldDir, float3(0.0), earthRadius);
         if (tEarth > 0.0)
         {
-            bEarlyOutCloud = true;
+            bLayerMiss = true;
         }
 
         tMin = raySphereIntersectInside(worldPos, worldDir, float3(0.0), radiusCloudStart);
@@ -546,7 +885,7 @@ float4 cloudColorCompute(
         const bool bIntersectionEnd = raySphereIntersectOutSide(worldPos, worldDir, float3(0.0), radiusCloudEnd, t0t1);
         if (!bIntersectionEnd)
         {
-            bEarlyOutCloud = true;
+            bLayerMiss = true;
         }
 
         float2 t2t3;
@@ -580,26 +919,74 @@ float4 cloudColorCompute(
     tMin = max(tMin, 0.0);
     tMax = max(tMax, 0.0);
 
-    float cloudMaxTracingDist = 300000.0; // 300km max trace
-    if (tMax <= tMin || tMin > cloudMaxTracingDist)
-    {
-        bEarlyOutCloud = true;
-    }
+    if (tMax <= tMin)
+        bLayerMiss = true;
+    if (sceneDist <= tMin)
+        bLayerMiss = true; // geometry is in front of the whole layer along this ray
 
-    const float marchingDistance = min(cloudMaxTracingDist, tMax - tMin);
-    tMax = tMin + marchingDistance;
+    // Layer traversal clipped by geometry. Shared by the real (volumetric) and the fake (2D) layer.
+    const float tMinL = tMin;
+    const float tEndL = min(tMax, sceneDist);
+
+    // ---- Real <-> fake distance fade. The volumetric density fades out over [fadeStart, fadeEnd] along the ray; the 2D layer stands
+    // in for everything beyond fadeMid (the fade's centre of mass: the integral of the volumetric fade is fadeStart + width/2). ----
+    const float fadeStart = max(cloud.FadeDistance2d, 1.0);
+    const float fadeWidth = max(cloud.fadeSmoothDist, 1.0);
+    const float fadeEnd = fadeStart + fadeWidth;
+    const float fadeMid = fadeStart + 0.5 * fadeWidth;
+
+    // The volumetric march only covers the near part of the traversal. Past fadeEnd it would be invisible anyway, so skipping it is
+    // free performance, and the step-growth budget below now spends all its steps on the part that is actually drawn.
+    bool bMarch = !bLayerMiss && volumetricFade > 0.0 && tMinL < fadeEnd;
+    tMax = min(tEndL, fadeEnd);
+    if (tMax <= tMin)
+        bMarch = false;
+
+    const float marchingDistance = max(tMax - tMin, 1.0);
 
     const float StepCount = max(cloud.stepCount, 1.0);
     const uint stepCountUnit = (uint)StepCount;
 
-    // Variable step length: grows with distance, clamped so the full step budget always reaches tMax even if every step is fine.
-    const float minStep = max(30.0, (radiusCloudEnd - radiusCloudStart) / StepCount * 0.6);
-    const float maxStep = max(minStep, 2.0 * marchingDistance / StepCount);
+    // Variable step length: step = marchGrowth * t, never below minStep. marchGrowth is the smallest rate (>= kStepGrowth) whose
+    // geometric series still reaches tMax inside ~60% of the iteration budget (the rest is for coarse-search back-ups).
+    const float minStep = max(30.0, thickness / StepCount * 0.6);
+    const float maxStep = max(minStep, 0.5 * marchingDistance);
+
+    float marchGrowth = kStepGrowth;
+    if (bMarch)
+    {
+        const float budget = 0.6 * StepCount;
+        if (cloudMarchStepsNeeded(tMin, tMax, minStep, kStepGrowth) > budget)
+        {
+            float gLo = kStepGrowth;
+            float gHi = 8.0;
+            for (int it = 0; it < 12; it++)
+            {
+                const float gMid = 0.5 * (gLo + gHi);
+                if (cloudMarchStepsNeeded(tMin, tMax, minStep, gMid) > budget)
+                    gLo = gMid;
+                else
+                    gHi = gMid;
+            }
+            marchGrowth = gHi;
+        }
+    }
+
+    // Structured volume sampling: this ray's plane orientation (random per pixel and frame, from the stratified noise) and the world-space
+    // plane phase (one value for the whole frame, so every pixel shares planes; it moves each frame for the temporal accumulation).
+    const float3 svsN = svsStructureNormal(worldDir, blueNoise);
+    const float svsNoD = dot(worldDir, svsN);
+    const bool useSVS = (kUseStructuredSampling != 0) && abs(svsNoD) > 0.3;
+    const float svsS0 = dot(worldPos, svsN);
+    const float svsPhase = frac(float(cloud.frameIndex) * 0.6180339887498949) * 64.0;
 
     float sampleT = tMin + 0.001 * minStep;
-    sampleT += clamp(tMin * kStepGrowth, minStep, maxStep) * blueNoise;
+    if (useSVS)
+        sampleT = svsAdvance(sampleT, clamp(tMin * marchGrowth, minStep, maxStep), true, svsS0, svsNoD, svsPhase) - 0.0; // first plane after the layer entry: no per-pixel offset
+    else
+        sampleT += clamp(tMin * marchGrowth, minStep, maxStep) * blueNoise;
 
-    float3 sunColor = float3(kCloudSunIlluminance); // phase has a 1/(4*pi) factor, so the sun needs ~4*pi to compete with the sky LUT
+    float3 sunColor = float3(kCloudSunIlluminance * kCloudSunBoost);
     float3 sunDirection = normalize(kAtmo.sunDir.xyz);
 
     float VoL = dot(worldDir, sunDirection);
@@ -619,8 +1006,10 @@ float4 cloudColorCompute(
             inMultiScatterLUT, viewHeight, cosSunZenith,
             atmosphere.bottomRadius, atmosphere.topRadius);
     }
+    // Ground bounce colour (the same for every sample: it is what the cloud base sees)
+    const float3 gndAmbBase = desaturateAmbient(groundToCloudTransfertIsoScatter * kCloudSunIlluminance * kGroundAlbedo);
 
-    if (!bEarlyOutCloud)
+    if (bMarch)
     {
         float3 rayHitPos = float3(0.0);
         float rayHitPosWeight = 0.0;
@@ -631,7 +1020,6 @@ float4 cloudColorCompute(
             float sampleHeight = length(samplePos);
             const float3 upVector = samplePos / sampleHeight;
             float viewZenithCosAngle = dot(sunDirection, upVector);
-            float2 sampleUv = atmosUV(viewHeight, viewZenithCosAngle, atmosphere.bottomRadius, atmosphere.topRadius);
             atmosphereTransmittance0 = inTransmittanceLut.SampleLevel(linearClampEdgeSampler, atmosUV(sampleHeight, viewZenithCosAngle, atmosphere.bottomRadius, atmosphere.topRadius), 0).rgb; // sampleHeight, NOT camera viewHeight: cloud at 1.5-6km still sees a low sun
         }
 
@@ -641,7 +1029,6 @@ float4 cloudColorCompute(
             float sampleHeight = length(samplePos);
             const float3 upVector = samplePos / sampleHeight;
             float viewZenithCosAngle = dot(sunDirection, upVector);
-            float2 sampleUv = atmosUV(viewHeight, viewZenithCosAngle, atmosphere.bottomRadius, atmosphere.topRadius);
             atmosphereTransmittance1 = inTransmittanceLut.SampleLevel(linearClampEdgeSampler, atmosUV(sampleHeight, viewZenithCosAngle, atmosphere.bottomRadius, atmosphere.topRadius), 0).rgb;
         }
 
@@ -654,45 +1041,68 @@ float4 cloudColorCompute(
             upScaleColor = sampleMultiScatter(inMultiScatterLUT, sampleHeight, cosSunZenithLocal,
                                               atmosphere.bottomRadius, atmosphere.topRadius);
         }
+        // Sky ambient colour at the cloud (per ray: it only depends on where the ray enters the layer)
+        const float3 skyAmbBase = desaturateAmbient(upScaleColor * kCloudSunIlluminance * kAmbientScale
+                                                    * (0.5 + 0.5 * (1.0 - sunDirection.y)));
 
         float lastCoarseDt = 0.0;
         bool coarseMode = true; // HZD: search with big, cheap steps until cloud is found, then go fine
         uint emptyRun = 0u;
+        uint fineSteps = 0u;
+        uint fineRun = 0u; // fine steps since the march entered fine mode (drives the surface refinement below)
 
-        for (uint i = 0; i < stepCountUnit; i++)
+        // Coarse search iterations are cheap (one shape sample, no lighting), so they get their own, larger allowance; only the
+        // expensive FINE steps count against the user's march-step budget. Running out of iterations mid-ray used to truncate the
+        // ray at a point that changed with every frame's jitter: that was the blocky shimmer that more march steps "fixed".
+        const uint maxIterations = stepCountUnit * kCoarseIterMul;
+
+        for (uint i = 0; i < maxIterations; i++)
         {
             if (sampleT >= tMax)
                 break;
 
-            const float dtFine = clamp(sampleT * kStepGrowth, minStep, maxStep);
+            const float dtFine = clamp(sampleT * marchGrowth, minStep, maxStep);
 
             float3 samplePos = sampleT * worldDir + worldPos;
             float sampleHeight = length(samplePos);
-            float normalizeHeight = (sampleHeight - cloud.cloudBottomRadius) / (cloud.cloudTopRadius - cloud.cloudBottomRadius);
+            float normalizeHeight = (sampleHeight - cloud.cloudBottomRadius) / thickness;
+
+            // Real-cloud density fades out toward fadeEnd (the 2D layer takes over there).
+            const float distFade = 1.0 - smoothstep(fadeStart, fadeEnd, sampleT);
 
             if (coarseMode)
             {
-                if (cloudMapCoarse(samplePos, normalizeHeight) > 0.0)
+                if (cloudMapCoarseFP(samplePos, normalizeHeight, dtFine) * distFade > 0.0)
                 {
                     // Found something: back up over the span the last coarse step skipped and march fine from there.
                     coarseMode = false;
                     emptyRun = 0u;
+                    fineRun = 0u;
                     sampleT = max(tMin, sampleT - lastCoarseDt);
                     lastCoarseDt = 0.0;
                 }
                 else
                 {
-                    lastCoarseDt = dtFine * kCoarseStepMul;
-                    sampleT += lastCoarseDt;
+                    const float tNextC = svsAdvance(sampleT, dtFine * kCoarseStepMul, useSVS, svsS0, svsNoD, svsPhase);
+                    lastCoarseDt = tNextC - sampleT;
+                    sampleT = tNextC;
                 }
                 continue;
             }
 
-            const float stepT = dtFine;
+            if (fineSteps++ >= stepCountUnit)
+                break;
+
+            // Surface refinement: the first fine samples after a coarse hit use half-size planes, ramping to full size over 4 samples.
+            // A full-size first step quantises the cloud surface to the step length (the speckle on the cloud tops).
+            const float tNext = svsAdvance(sampleT, dtFine * lerp(0.5, 1.0, saturate(float(fineRun) / 4.0)), useSVS, svsS0, svsNoD, svsPhase);
+            const float stepT = tNext - sampleT;
+            fineRun++;
 
             float3 atmosphereTransmittance = lerp(atmosphereTransmittance0, atmosphereTransmittance1, saturate((sampleT - tMin) / marchingDistance));
 
-            float stepCloudDensity = cloudMap(samplePos, normalizeHeight);
+            const float rawDensity = cloudMapFP(samplePos, normalizeHeight, stepT);
+            const float stepCloudDensity = rawDensity * distFade;
 
             if (stepCloudDensity > 0.0)
             {
@@ -700,14 +1110,12 @@ float4 cloudColorCompute(
 
                 // stepT is in meters, density is per meter, so opticalDepth is dimensionless
                 float opticalDepth = stepCloudDensity * stepT;
-                // Plain Beer-Lambert for the VIEW ray. The old max(exp(-od), exp(-od*0.25)*0.7) is a light-energy hack (it is the
-                // two-term multi-scatter fudge, which the Oz octaves now do properly); on the view ray it made dense cloud
-                // see-through, so interiors smeared together and silhouettes went soft.
+                // Plain Beer-Lambert for the VIEW ray (the old max(exp(-od), exp(-od*0.25)*0.7) light-energy hack made dense cloud
+                // see-through, so interiors smeared together and silhouettes went soft).
                 float stepTransmittance = exp(-opticalDepth);
 
                 // Cloud "hit" position (feeds cloudZ for reprojection and the aerial-perspective distance): weight each
-                // step by the opacity it contributes. It used to be accumulated before the density test, so empty steps
-                // voted too and the hit landed mid-way along the whole empty ray instead of at the cloud.
+                // step by the opacity it contributes.
                 const float hitWeight = transmittance * (1.0 - stepTransmittance);
                 rayHitPos += samplePos * hitWeight;
                 rayHitPosWeight += hitWeight;
@@ -717,34 +1125,10 @@ float4 cloudColorCompute(
                 const float odSun = cloudLightOpticalDepth(samplePos, sunDirection, lightSteps, true);
                 const float odSky = cloudLightOpticalDepth(samplePos, sampleUp, lightSteps, false); // sky light comes from ABOVE: radial up at the sample, not world +Y (they diverge ~2.5 deg at 280 km)
 
-                // In-scatter probability: how "inside" the cloud this sample is (thin rims ~0). Scales the ambient terms so wispy
-                // edges don't glow brighter than the body.
-                float inScatterProb;
-                {
-                    float densityN = stepCloudDensity / kExtinctionPerMetre;
-                    float depthProbability = pow(clamp(densityN * 8.0, 0.0, 1.0), remap(normalizeHeight, 0.3, 0.85, 0.5, 2.0));
-                    inScatterProb = saturate(depthProbability + 0.05);
-                }
+                const float3 sunlightTerm = atmosphereTransmittance * sunColor;
 
-                // HZD Beer-Powder on the light ray (see cloudPowder).
-                const float powder = cloudPowder(odSun, VoL);
-
-                float3 sunlightTerm = atmosphereTransmittance * sunColor;
-
-                // Multiple-scattering octave sums (Wrenninge/Oz): sun = sum b^n * dualHG(g c^n) * beers(od a^n), Beer-Powder on the light ray.
-                const float sunMs = cloudMultiScatterSun(odSun, VoL, powder);
-                const float skyMs = cloudMultiScatterSky(odSky);
-
-                float3 groundLit = lerp(skyBackgroundColor, groundToCloudTransfertIsoScatter * kCloudSunIlluminance, saturate(1.0 - normalizeHeight))
-                    * saturate(1.0 - kGroundOcc + normalizeHeight) * 1.0;
-
-                float3 ambientLit = upScaleColor * kCloudSunIlluminance * kAmbientScale
-                    * lerp(0.3, 1.0, saturate(normalizeHeight * 1.5))
-                    * (0.5 + 0.5 * (1.0 - sunDirection.y));
-
-                // Desaturate the sky-coloured fill terms toward their luma (see kAmbientSaturation).
-                ambientLit = lerp(dot(ambientLit, float3(0.2126, 0.7152, 0.0722)).xxx, ambientLit, kAmbientSaturation);
-                groundLit  = lerp(dot(groundLit, float3(0.2126, 0.7152, 0.0722)).xxx, groundLit, kAmbientSaturation);
+                const CloudShading ls = cloudShadeNubis3(odSun, odSky, VoL, sunlightTerm, skyAmbBase, gndAmbBase,
+                                                         normalizeHeight, rawDensity);
 
                 #if CLOUD_LIGHT_DEBUG != 0
                 if (!dbgSet)
@@ -753,13 +1137,13 @@ float4 cloudColorCompute(
 #if CLOUD_LIGHT_DEBUG == 1
                     dbgVal = exp(-odSun).xxx;
 #elif CLOUD_LIGHT_DEBUG == 2
-                    dbgVal = ambientLit;
+                    dbgVal = ls.ambient;
 #elif CLOUD_LIGHT_DEBUG == 3
-                    dbgVal = groundLit;
+                    dbgVal = gndAmbBase;
 #elif CLOUD_LIGHT_DEBUG == 4
                     dbgVal = skyBackgroundColor;
 #elif CLOUD_LIGHT_DEBUG == 5
-                    dbgVal = sunlightTerm * cloudPhase(VoL) * powder;
+                    dbgVal = ls.direct;
 #elif CLOUD_LIGHT_DEBUG == 6
                     dbgVal = (stepCloudDensity * stepT / 5.0).xxx;
 #elif CLOUD_LIGHT_DEBUG == 7
@@ -767,32 +1151,30 @@ float4 cloudColorCompute(
 #elif CLOUD_LIGHT_DEBUG == 8
                     dbgVal = sunDirection * 0.5 + 0.5;
 #elif CLOUD_LIGHT_DEBUG == 10
-                    dbgVal = sunlightTerm * sunMs;
+                    dbgVal = ls.multi;
 #elif CLOUD_LIGHT_DEBUG == 11
-                    dbgVal = (skyMs * 0.25).xxx;
+                    dbgVal = cloudMultiScatterSky(odSky).xxx;
 #elif CLOUD_LIGHT_DEBUG == 9
                     {
-                        // QUADRANTS (shown as 1-exp(-4x) so tiny values are visible):
-                        // TL ambientLit | TR groundLit | BL sun term (unshadowed) | BR skyBackgroundColor
-                        float3 sunTerm = sunlightTerm * cloudPhase(VoL) * powder;
+                        // QUADRANTS: TL ambient | TR multi-scatter | BL direct | BR skyBackgroundColor (RAW HDR: hover a pixel in RenderDoc)
                         bool qr = uv.x >= 0.5;
                         bool qb = uv.y >= 0.5;
                         float3 pick = skyBackgroundColor;
-                        if (!qb && !qr) pick = ambientLit;
-                        else if (!qb && qr) pick = groundLit;
-                        else if (qb && !qr) pick = sunTerm;
-                        dbgVal = pick; // RAW HDR value: hover a pixel in RenderDoc and read it
+                        if (!qb && !qr) pick = ls.ambient;
+                        else if (!qb && qr) pick = ls.multi;
+                        else if (qb && !qr) pick = ls.direct;
+                        dbgVal = pick;
                     }
 #endif
                 }
 #endif
-                // Beer-Lambert visibility x dual-lobe HG x Wrenninge MS octaves. Energy-conserving integration over the step:
-                // S is the in-scattered radiance at the sample, (S - S*T_step)/sigmaE integrates it across the step's extinction.
+                // Energy-conserving integration over the step: S is the in-scattered radiance at the sample,
+                // (S - S*T_step)/sigmaE integrates it across the step's extinction.
                 const float3 albedo = float3(1.0);
                 const float sigmaS = stepCloudDensity;
                 const float sigmaE = max(sigmaS, 1e-8);
 
-                const float3 luminance = sunlightTerm * sunMs + ambientLit * skyMs * lerp(0.35, 1.0, inScatterProb) + groundLit;
+                const float3 luminance = cloudCombineTerms(ls);
                 const float3 S = sigmaS * albedo * luminance;
 
                 scatteredLight += transmittance * (S - S * stepTransmittance) / sigmaE;
@@ -804,12 +1186,16 @@ float4 cloudColorCompute(
                 lastCoarseDt = 0.0;
             }
 
-            if (transmittance <= 0.001)
+            if (transmittance <= 0.01)
             {
                 break;
             }
-            sampleT += stepT;
+            sampleT = tNext;
         }
+
+        // Thick cloud must be opaque: whatever the Beer tail / truncated march left behind (a few % of background) is snapped to 0
+        // so nothing (sky, ground, scene geometry) can be seen through the body of a cloud.
+        transmittance *= smoothstep(0.0, kMinTransmittance, transmittance);
 
         if (rayHitPosWeight > 0.0)
         {
@@ -817,7 +1203,7 @@ float4 cloudColorCompute(
 
             // Convert to camera-relative meters for projection
             float3 rayHitCameraRelative = rayHitPos - worldPos;
-            float4 rayInH = mul(kCam.viewProjection, float4(kCam.cameraPosition.xyz + rayHitCameraRelative, 1.0)); // viewProjection takes ABSOLUTE world pos; rayHitCameraRelative is a delta
+            float4 rayInH = mul(kCam.viewProjection, float4(kCam.cameraPosition.xyz + rayHitCameraRelative * metresToRenderUnits, 1.0)); // viewProjection takes ABSOLUTE world pos in ENGINE units; rayHitCameraRelative is a delta in METRES
             cloudZ = rayInH.z / rayInH.w;
 
             const float rayHitDistance = length(rayHitCameraRelative);
@@ -826,17 +1212,109 @@ float4 cloudColorCompute(
             // True result = AP_inscatter(0->D) + T_air(0->D) * (cloud_scatter + T_cloud * behind). The sky this gets blended
             // over already holds AP + T_air * behind, so what must be ADDED (premultiplied, over T_cloud * sky) is
             //     T_air * cloud_scatter + AP * (1 - T_cloud).
-            // AP is divided by kCloudExposure so that after Composite.shader's 1-exp(-x*kCloudExposure) it sits on the same
-            // exposure-1 curve as the sky; otherwise distant clouds come out darker than the sky behind them.
+            // AP is divided by kCloudExposure so that after Composite.shader's tonemap it sits on the same exposure-1 curve as the sky.
             {
                 float3 apScatter, apTransmit;
                 sampleCloudAerialPerspective(uv, rayHitDistance, worldPos, worldDir, atmosphere.topRadius, apScatter, apTransmit);
+#if CLOUD_AP_DEBUG == 1
+                scatteredLight = apScatter * ((1.0 - transmittance) / kCloudExposure);
+#elif CLOUD_AP_DEBUG == 2
+                // cloud lighting only
+#else
                 scatteredLight = scatteredLight * apTransmit + apScatter * ((1.0 - transmittance) / kCloudExposure);
+#endif
+            }
+        }
+
+        // Fade the volumetric layer out toward the transition end (the 2D layer takes over).
+        scatteredLight *= volumetricFade;
+        transmittance = lerp(1.0, transmittance, volumetricFade);
+    }
+
+    // ---- 2D ("fake") layer: stands in for the part of the ray BEYOND the real<->fake fade distance, and for the whole ray once the
+    // camera is high above the layer (altitude fade). It is composited BEHIND the volumetric layer (the volumetric part is the near
+    // part). It samples the SAME density field as the volumetric march, integrated along the local vertical at the point where
+    // the ray crosses a shell inside the cloud layer, so fake clouds sit at the same height as the real ones and crossfade into them. ----
+    {
+        // Optical-depth scale: how many layer thicknesses the represented part of the ray travels (grazing rays through a thin layer
+        // are optically thicker than the vertical column).
+        const float beyondLen = max(0.0, tEndL - max(tMinL, fadeMid));
+        const float wholeLen = max(0.0, tEndL - tMinL);
+        const float slantBeyond = min(beyondLen / max(thickness, 1.0), kTwoDSlantMax);
+        const float slantWhole = min(wholeLen / max(thickness, 1.0), kTwoDSlantMax);
+        const float twoDScale = max(slantBeyond, slantWhole * twoDimensionalFade);
+
+        if (!bLayerMiss && twoDScale > 1e-3)
+        {
+            // Where the ray crosses the 2D shell (inside the traversal), else the middle of the part it represents.
+            float tH = -1.0;
+            {
+                float2 tf;
+                if (raySphereIntersectOutSide(worldPos, worldDir, float3(0.0), radiusTwoD, tf))
+                {
+                    if (tf.x >= tMinL && tf.x <= tEndL)
+                        tH = tf.x;
+                    else if (tf.y >= tMinL && tf.y <= tEndL)
+                        tH = tf.y;
+                }
+            }
+            if (tH < 0.0)
+                tH = clamp(0.5 * (max(tMinL, fadeMid) + tEndL), tMinL, tEndL);
+
+            const float3 shellPos = worldPos + worldDir * tH;
+            const float shellHeight = length(shellPos);
+            const float3 shellUp = shellPos / shellHeight;
+
+            // Noise filter width grows with distance (a pixel covers more world far away), capped at the column sample spacing.
+            const float columnFootprint = clamp(tH * 0.006, 120.0, thickness / max(cloud.twoDColumnSamples, 2.0));
+            const float columnOd = cloudColumnOpticalDepth(shellUp, (int)cloud.twoDColumnSamples, columnFootprint);
+
+            if (columnOd > 0.0)
+            {
+                const float cosSun = dot(shellUp, sunDirection);
+
+                // Sun enters from above and the average scatterer sits mid-column, so light sees half the column along the
+                // (slanted) sun path and the sky sees half along vertical. Same Nubis^3 shading as the volumetric layer.
+                const float odSun = columnOd * 0.5 / max(cosSun, 0.15);
+                const float odSky = columnOd * 0.5;
+
+                const float3 sunTrans = inTransmittanceLut.SampleLevel(linearClampEdgeSampler,
+                    atmosUV(shellHeight, cosSun, atmosphere.bottomRadius, atmosphere.topRadius), 0).rgb;
+                const float3 fill = sampleMultiScatter(inMultiScatterLUT, shellHeight, cosSun,
+                                                       atmosphere.bottomRadius, atmosphere.topRadius);
+                const float3 skyAmb2D = desaturateAmbient(fill * kCloudSunIlluminance * kAmbientScale
+                                                          * (0.5 + 0.5 * (1.0 - sunDirection.y)));
+
+                const CloudShading ls2D = cloudShadeNubis3(odSun, odSky, VoL, sunTrans * sunColor, skyAmb2D, gndAmbBase,
+                                                           kTwoDLayerHeight, columnOd / thickness);
+                const float3 luminance = cloudCombineTerms(ls2D);
+
+                // A homogeneous slab lit with constant luminance integrates to luminance * (1 - T), which is what the
+                // volumetric energy-conserving step integration converges to.
+                const float layerT = exp(-columnOd * twoDScale);
+                float3 layerRgb = luminance * (1.0 - layerT);
+
+                float3 apScatter, apTransmit;
+                sampleCloudAerialPerspective(uv, tH, worldPos, worldDir, atmosphere.topRadius, apScatter, apTransmit);
+                layerRgb = layerRgb * apTransmit + apScatter * ((1.0 - layerT) / kCloudExposure);
+
+                // BEHIND the volumetric layer (premultiplied)
+                scatteredLight += transmittance * layerRgb;
+                transmittance *= layerT;
+
+                // Depth for reprojection/occlusion: the shell where it dominates or nothing volumetric was hit
+                if (cloudZ <= 0.0 || layerT < 0.5)
+                {
+                    const float4 rayInH = mul(kCam.viewProjection, float4(kCam.cameraPosition.xyz + (shellPos - worldPos) * metresToRenderUnits, 1.0));
+                    cloudZ = rayInH.z / rayInH.w;
+                }
             }
         }
     }
 
-    if (bFog)
+    // The fog march steps from the camera up to the cloud top, so with the camera ABOVE the top its step length goes negative:
+    // transmittance grows past 1 and the composite then multiplies cloud alpha by it. Only run it from below the layer.
+    if (bFog && viewHeight < radiusCloudEnd)
     {
         const uint kGodRaySteps = 36;
 
@@ -870,7 +1348,8 @@ float4 cloudColorCompute(
                     float sampleHeight = length(samplePos);
                     float normalizeHeight = (sampleHeight - cloud.cloudBottomRadius) / (cloud.cloudTopRadius - cloud.cloudBottomRadius);
 
-                    transmittanceShadow += cloudMap(samplePos, normalizeHeight);
+                    // Step-aware sample: at full resolution this was ~500 m apart point samples of 10-metre noise, i.e. pure shimmer.
+                    transmittanceShadow += cloudMapFP(samplePos, normalizeHeight, stepL);
                     d += stepL;
                 }
                 visibilityTerm = exp(-transmittanceShadow * stepL);
@@ -907,6 +1386,9 @@ float4 cloudColorCompute(
     }
 
     #if CLOUD_LIGHT_DEBUG != 0
+#if CLOUD_LIGHT_DEBUG == 12
+    dbgVal = (1.0 - transmittance).xxx; // 12 = cloud alpha (1 - T). Plate pixels showing here as grey = the ray reaching the plate has little cloud in front of it
+#endif
     return float4(dbgVal, 0.0);
 #endif
     float4 result = float4(scatteredLight, transmittance);

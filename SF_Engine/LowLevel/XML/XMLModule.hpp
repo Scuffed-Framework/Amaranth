@@ -1,4 +1,8 @@
 #pragma once
+#ifdef None
+    #undef None
+#endif
+
 #include <Engine/Module.hpp>
 #include <functional>
 #include <libxml/parser.h>
@@ -9,8 +13,8 @@
 #include <unordered_map>
 #include <vector>
 
+#include <Core/UUID.hpp>
 #include <LowLevel/Reflection/RTTI/RTTI.hpp>
-#include <UtilityClasses/UUID.hpp>
 #include <charconv>
 #include <concepts>
 #include <format>
@@ -21,12 +25,6 @@ namespace SF::Engine
 
     class XMLNode;
     class Serializable;
-
-    struct XMLAttribute
-    {
-        std::string name;
-        std::string value;
-    };
 
     template<typename T>
     concept ComponentIndexable = requires(const T &v) {

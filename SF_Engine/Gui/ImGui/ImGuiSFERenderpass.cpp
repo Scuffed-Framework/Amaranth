@@ -3,7 +3,6 @@
 #include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/FrameGraph/Stage.hpp>
 #include <Rendering/RHI/Commands/CommandBuffer.hpp>
-#include <Rendering/RHI/Renderpass/RhiRenderpass.hpp>
 #include <Rendering/RenderSystem.hpp>
 
 #include <SDL3/SDL.h>
@@ -70,10 +69,23 @@ namespace SF::Engine
         CreateDescriptorPool();
 
         const auto *renderStage = renderSystem->GetRenderStage(GetStage().first);
-        if (!renderStage || !renderStage->GetRenderpass())
-            throw std::runtime_error("ImGuiSFERenderpass: render stage / renderpass not ready");
 
-        VkRenderPass vkRenderPass = renderStage->GetRenderpass()->GetRenderpass();
+        // No VkRenderPass anymore: ImGui builds its pipeline for dynamic rendering, so it needs the
+        // attachment formats of the subpass it draws into.
+        const auto formats = renderStage->GetSubpassFormats(GetStage().second);
+        if (formats.color.empty())
+            throw std::runtime_error("ImGuiSFERenderpass: target subpass has no colour attachment");
+
+        // ImGui keeps this pointer for as long as its pipeline can be (re)created, so the format
+        // must outlive Init(): static storage. ImGui draws into one colour target.
+        static VkFormat s_imguiColorFormat = VK_FORMAT_UNDEFINED;
+        s_imguiColorFormat                 = formats.color.front();
+
+        VkPipelineRenderingCreateInfo renderingInfo{};
+        renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+        renderingInfo.colorAttachmentCount    = 1;
+        renderingInfo.pColorAttachmentFormats = &s_imguiColorFormat;
+        renderingInfo.depthAttachmentFormat   = formats.depth;
 
         ImGui_ImplVulkan_InitInfo initInfo{};
         initInfo.ApiVersion      = VK_API_VERSION_1_2;
@@ -89,8 +101,8 @@ namespace SF::Engine
         initInfo.Allocator       = nullptr;
         initInfo.CheckVkResultFn = [](const VkResult r) { RenderSystem::CheckVkResult(r); };
 
-        initInfo.PipelineInfoMain.RenderPass = vkRenderPass;
-        initInfo.PipelineInfoMain.Subpass    = GetStage().second;
+        initInfo.UseDynamicRendering                          = true;
+        initInfo.PipelineInfoMain.PipelineRenderingCreateInfo = renderingInfo;
         // ImGui renders into the swapchain subpass which is always 1x (non-multisampled).
         // Passing physDevice->GetMsaaSamples() here would cause a spec violation because
         // the swapchain attachment sample count is 1x regardless of device MSAA capability.

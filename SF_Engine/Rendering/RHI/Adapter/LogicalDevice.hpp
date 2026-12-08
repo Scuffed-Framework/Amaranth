@@ -8,7 +8,6 @@
 
 namespace SF::Engine
 {
-
     class Instance;
     class PhysicalDevice;
 
@@ -33,6 +32,13 @@ namespace SF::Engine
         [[nodiscard]] uint32_t GetComputeFamily() const { return computeFamily; }
         [[nodiscard]] uint32_t GetTransferFamily() const { return transferFamily; }
 
+        /// A dedicated compute queue family exists and timeline semaphores are enabled: the two
+        /// requirements for FrameGraph async compute (cross-queue sync + a family with its own queue).
+        [[nodiscard]] bool SupportsAsyncCompute() const
+        {
+            return timelineSemaphores && computeFamily != GraphicsFamily;
+        }
+
         static const std::vector<const char *> DeviceExtensions;
 
     private:
@@ -44,6 +50,7 @@ namespace SF::Engine
 
         VkDevice logicalDevice                   = VK_NULL_HANDLE;
         VkPhysicalDeviceFeatures enabledFeatures = {};
+        bool timelineSemaphores                  = false;
 
         VkQueueFlags supportedQueues = {};
         uint32_t GraphicsFamily      = 0;

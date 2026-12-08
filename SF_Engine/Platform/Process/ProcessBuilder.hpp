@@ -1,5 +1,5 @@
 #pragma once
-#include <UtilityClasses/Patterns.hpp>
+#include <Core/Patterns.hpp>
 #include "Process.hpp"
 
 namespace SF::Engine

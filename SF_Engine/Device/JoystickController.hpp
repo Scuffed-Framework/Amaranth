@@ -6,7 +6,7 @@
 
 #include <LowLevel/Reflection/Static/StaticReflection.hpp>
 
-#include <Rendering/Material/Color/Color.hpp>
+#include <Rendering/Visuals/Material/Color/Color.hpp>
 
 #include <array>
 #include <cstdint>

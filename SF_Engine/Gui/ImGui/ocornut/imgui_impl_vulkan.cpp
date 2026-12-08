@@ -3,7 +3,7 @@
 
 // Implemented features:
 //  [!] Renderer: User texture binding. Use a VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE 'VkDescriptorSet' as texture identifier.
-//  Call ImGui_ImplVulkan_AddTexture() to register one. Read the FAQ about ImTextureID/ImTextureRef +
+//  Call ImGui_ImplVulkan_AddTexture() to register one. Read the FAQ about uint64_t/ImTextureRef +
 //  https://github.com/ocornut/imgui/pull/914 for discussions. [X] Renderer: Large meshes support (64k+ vertices) even
 //  with 16-bit indices (ImGuiBackendFlags_RendererHasVtxOffset). [X] Renderer: Texture updates support for dynamic font
 //  atlas (ImGuiBackendFlags_RendererHasTextures). [X] Renderer: Expose selected render state for draw callbacks to use.
@@ -90,8 +90,8 @@
 //  init_info->DescriptorPoolSize the backend will create one itself. (#8172, #4867) 2024-10-07: Vulkan: Changed default
 //  texture sampler to Clamp instead of Repeat/Wrap. 2024-10-07: Vulkan: Expose selected render state in
 //  ImGui_ImplVulkan_RenderState, which you can access in 'void* platform_io.Renderer_RenderState' during draw
-//  callbacks. 2024-10-07: Vulkan: Compiling with '#define ImTextureID=uint64_t' is unnecessary now that dear imgui
-//  defaults ImTextureID to u64 instead of void*. 2024-04-19: Vulkan: Added convenience support for Volk via
+//  callbacks. 2024-10-07: Vulkan: Compiling with '#define uint64_t=uint64_t' is unnecessary now that dear imgui
+//  defaults uint64_t to u64 instead of void*. 2024-04-19: Vulkan: Added convenience support for Volk via
 //  IMGUI_IMPL_VULKAN_USE_VOLK define (you can also use IMGUI_IMPL_VULKAN_NO_PROTOTYPES + wrap Volk via
 //  ImGui_ImplVulkan_LoadFunctions().) 2024-02-14: *BREAKING CHANGE*: Moved RenderPass parameter from
 //  ImGui_ImplVulkan_Init() function to ImGui_ImplVulkan_InitInfo structure. Not required when using dynamic rendering.
@@ -113,9 +113,9 @@
 //  init_info->UseDynamicRendering = true and init_info->ColorAttachmentFormat. 2023-01-02: Vulkan: Fixed sampler passed
 //  to ImGui_ImplVulkan_AddTexture() not being honored + removed a bunch of duplicate code. 2022-10-11: Using 'nullptr'
 //  instead of 'nullptr' as per our switch to C++11. 2022-10-04: Vulkan: Added experimental
-//  ImGui_ImplVulkan_RemoveTexture() for api symmetry. (#914, #5738). 2022-01-20: Vulkan: Added support for ImTextureID
+//  ImGui_ImplVulkan_RemoveTexture() for api symmetry. (#914, #5738). 2022-01-20: Vulkan: Added support for uint64_t
 //  as VkDescriptorSet. User need to call ImGui_ImplVulkan_AddTexture(). Building for 32-bit targets requires '#define
-//  ImTextureID uint64_t'. (#914). 2021-10-15: Vulkan: Call vkCmdSetScissor() at the end of render a full-viewport to
+//  uint64_t uint64_t'. (#914). 2021-10-15: Vulkan: Call vkCmdSetScissor() at the end of render a full-viewport to
 //  reduce likelihood of issues with people using VK_DYNAMIC_STATE_SCISSOR in their app without calling
 //  vkCmdSetScissor() explicitly every frame. 2021-06-29: Reorganized backend to pull data from a single structure to
 //  facilitate usage with multiple-contexts (all g_XXXX access changed to bd->XXXX). 2021-03-22: Vulkan: Fix mapped
@@ -739,7 +739,7 @@ static void ImGui_ImplVulkan_DestroyTexture(ImTextureData *tex)
 
         // Clear identifiers and mark as destroyed (in order to allow e.g. calling InvalidateDeviceObjects while
         // running)
-        tex->SetTexID(ImTextureID_Invalid);
+        tex->SetTexID(ImTexIdInvalid);
         tex->BackendUserData = nullptr;
     }
     tex->SetStatus(ImTextureStatus_Destroyed);
@@ -756,7 +756,7 @@ void ImGui_ImplVulkan_UpdateTexture(ImTextureData *tex)
     if (tex->Status == ImTextureStatus_WantCreate)
     {
         // Create and upload new texture to graphics system
-        IM_ASSERT(tex->TexID == ImTextureID_Invalid && tex->BackendUserData == nullptr);
+        IM_ASSERT(tex->TexID == ImTexIdInvalid && tex->BackendUserData == nullptr);
         IM_ASSERT(tex->Format == ImTextureFormat_RGBA32);
         ImGui_ImplVulkan_Texture *backend_tex = IM_NEW(ImGui_ImplVulkan_Texture)();
 
@@ -810,7 +810,7 @@ void ImGui_ImplVulkan_UpdateTexture(ImTextureData *tex)
                 ImGui_ImplVulkan_AddTexture(backend_tex->ImageView, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
 
         // Store identifiers
-        tex->SetTexID((ImTextureID) backend_tex->DescriptorSet);
+        tex->SetTexID((uint64_t) backend_tex->DescriptorSet);
         tex->BackendUserData = backend_tex;
     }
 

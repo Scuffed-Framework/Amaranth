@@ -1,4 +1,4 @@
-#include <Rendering/Material/Color/Color.hpp>
+#include <Rendering/Visuals/Material/Color/Color.hpp>
 #include "WindowManager.hpp"
 
 #include <SDL3/SDL.h>

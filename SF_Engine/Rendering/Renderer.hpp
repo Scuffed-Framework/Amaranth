@@ -2,6 +2,7 @@
 
 #include "FrameGraph/EngineRenderpassManager.hpp"
 #include "FrameGraph/FrameGraph.hpp"
+#include "FrameGraph/FrameGraphPass.hpp"
 #include "FrameGraph/Stage.hpp"
 #include "PipelineRenderer.hpp"
 
@@ -15,7 +16,18 @@ namespace SF::Engine
         /**
          * Creates a new renderer, fill {@link renderStages} in your subclass of this.\endlink
          */
-        Renderer()          = default;
+        Renderer()
+        {
+            // Runs right before each pass's PreRender: performs a due async-compute join, picks the
+            // command buffer (compute queue for async passes) and records inter-pass transient barriers.
+            PassManager.SetPrePassHook(
+                    [this](const EngineRenderpass &pass, const CommandBuffer &gfx) -> const CommandBuffer &
+                    {
+                        const CommandBuffer &cmd = frameGraph.BeginPass(pass, gfx);
+                        frameGraph.EmitPassBarriers(pass, cmd);
+                        return cmd;
+                    });
+        }
         virtual ~Renderer() = default;
 
         virtual void Start() = 0;
@@ -58,6 +70,47 @@ namespace SF::Engine
         T *AddSFERenderpass(const Pipeline::Stage &pipelineStage, Args &&...args)
         {
             return PassManager.Add<T>(pipelineStage, std::make_unique<T>(pipelineStage, std::forward<Args>(args)...));
+        }
+
+        /**
+         * Adds a lambda pass. The lambda runs once at registration (declare phase) with a
+         * PassBuilder and returns the execute function that runs every frame:
+         *
+         *   AddGraphPass("SSR", {1, 1}, [this](PassBuilder &b) {
+         *       b.Write("hdr", ResourceUsage::ColorAttachment);
+         *       return [this](PassContext &c) { c.Submit(DrawCmd::Direct{3}); };
+         *   });
+         */
+        template<typename DeclareFn>
+            requires std::invocable<DeclareFn, PassBuilder &>
+        LambdaRenderpass *AddGraphPass(std::string_view name, const Pipeline::Stage &stage, DeclareFn &&declare)
+        {
+            auto owned = std::make_unique<LambdaRenderpass>(stage, frameGraph, std::string(name));
+            auto *pass = owned.get();
+            PassManager.AddAnonymous(stage, std::move(owned));
+
+            auto &node = frameGraph.AddPass(name, *pass);
+            PassBuilder builder(frameGraph, node);
+            pass->SetExecute(std::forward<DeclareFn>(declare)(builder), builder.GetPhase());
+            return pass;
+        }
+
+        /**
+         * AddSFERenderpass<T> + frame graph registration in one call. If T defines
+         * `void Declare(PassBuilder &)`, it is invoked so the pass declares its own resources
+         * next to its Render()/PreRender() bodies.
+         */
+        template<typename T, typename... Args>
+        T *AddGraphRenderpass(std::string_view name, const Pipeline::Stage &stage, Args &&...args)
+        {
+            T *pass    = AddSFERenderpass<T>(stage, std::forward<Args>(args)...);
+            auto &node = frameGraph.AddPass(name, *pass);
+            if constexpr (DeclaresGraphResources<T>)
+            {
+                PassBuilder builder(frameGraph, node);
+                pass->Declare(builder);
+            }
+            return pass;
         }
 
         /**

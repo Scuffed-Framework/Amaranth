@@ -73,7 +73,9 @@ namespace SF::Engine
                 if (SFERenderpass->IsEnabled())
                 {
                     ZoneTransientN(passZone, GetPassZoneNames(*SFERenderpass).pre.c_str(), true);
-                    SFERenderpass->PreRender(commandBuffer);
+                    const CommandBuffer &passCmd =
+                            prePassHook ? prePassHook(*SFERenderpass, commandBuffer) : commandBuffer;
+                    SFERenderpass->PreRender(passCmd);
                 }
         }
     }

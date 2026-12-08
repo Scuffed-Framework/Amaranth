@@ -1,7 +1,7 @@
 #pragma once
 
+#include <Core/ConstructorManagement.hpp>
 #include <EntityComponentSystem/Component.hpp>
-#include <UtilityClasses/NoCopy.hpp>
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -17,6 +17,11 @@ namespace SF::Engine
         EntityHolder() = default;
 
         void Update() { registry.CleanupRemovedEntities(); }
+
+        /**
+         * @brief One frame of component lifecycle (OnEnable/OnDisable/Start/Update). See EntityRegistry::Tick().
+         */
+        void Tick() { registry.Tick(); }
 
         void CleanupRemovedEntities() { registry.CleanupRemovedEntities(); }
 

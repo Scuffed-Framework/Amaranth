@@ -2,8 +2,8 @@
 
 #include <EntityComponentSystem/Component.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
-#include <Math/Matrix/Matrix.hpp>
-#include <Math/Vectors/Vector.hpp>
+#include <Math/Matrix.hpp>
+#include <Math/Vector.hpp>
 #include <Scene/SceneSerialization.hpp>
 #include <glm/gtx/euler_angles.hpp>
 
@@ -71,9 +71,9 @@ namespace SF::Engine
 
         [[nodiscard]] Mat4 ToMatrix() const { return glm::mat4_cast(q); }
 
-        [[nodiscard]] Rotation Inverse() const { return Rotation(inverse(q)); }
+        [[nodiscard]] Rotation Inverse() const { return {inverse(q)}; }
 
-        friend Rotation operator*(const Rotation &a, const Rotation &b) { return Rotation(a.q * b.q); }
+        friend Rotation operator*(const Rotation &a, const Rotation &b) { return {a.q * b.q}; }
         Vec3 operator*(const Vec3 &v) const { return q * v; }
 
     private:

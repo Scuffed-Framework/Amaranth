@@ -5,10 +5,10 @@
 
 #include "OceanSFERenderpass.hpp"
 #include <Controllers/CameraController.hpp>
-#include <Rendering/Mesh/Vertex.hpp> // PatchVertex::GetVertexInput()
+#include <Engine/Engine.hpp>
 #include <Rendering/RenderSystem.hpp>
 #include <Rendering/SharedFunctions.hpp>
-#include <Engine/Engine.hpp>
+#include <Rendering/Visuals/Mesh/Vertex.hpp> // PatchVertex::GetVertexInput()
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"

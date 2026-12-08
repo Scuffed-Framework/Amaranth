@@ -1,11 +1,11 @@
 #pragma once
 
+#include <Math/Vector.hpp>
+#include <Rendering/RHI/Renderpass/FrameBuffer.hpp>
+#include <Rendering/RHI/Renderpass/RhiRenderpass.hpp>
+#include <Rendering/RHI/Renderpass/RhiSwapchain.hpp>
+#include <Rendering/Visuals/Material/Color/Color.hpp>
 #include <map>
-#include "../Material/Color/Color.hpp"
-#include "../RHI/Renderpass/FrameBuffer.hpp"
-#include "../RHI/Renderpass/RhiRenderpass.hpp"
-#include "../RHI/Renderpass/RhiSwapchain.hpp"
-#include "Math/Vectors/Vector.hpp"
 
 namespace SF::Engine
 {
@@ -144,16 +144,43 @@ namespace SF::Engine
         [[nodiscard]] std::optional<RhiAttachment> GetAttachment(const std::string &name) const;
         [[nodiscard]] std::optional<RhiAttachment> GetAttachment(uint32_t binding) const;
         [[nodiscard]] const Descriptor *GetDescriptor(const std::string &name) const;
-        [[nodiscard]] const VkFramebuffer &GetActiveFramebuffer(uint32_t activeSwapchainImage) const;
         [[nodiscard]] const std::vector<RhiAttachment> &GetAttachments() const { return attachments; }
         [[nodiscard]] const std::vector<RhiSubpassType> &GetSubpasses() const { return subpasses; }
+
+        /**
+         * Attachment formats a pipeline built for `subpass` of this stage must declare
+         * (VkPipelineRenderingCreateInfo). Colour formats are in attachment-binding order within the
+         * subpass, i.e. fragment output location order. Requires Rebuild() to have run when the
+         * subpass has a depth attachment (the depth format is picked at image creation).
+         */
+        struct SubpassFormats
+        {
+            std::vector<VkFormat> color;
+            VkFormat depth = VK_FORMAT_UNDEFINED;
+        };
+        [[nodiscard]] SubpassFormats GetSubpassFormats(uint32_t subpass) const;
+
+        // ---- Dynamic rendering recording (replaces vkCmdBeginRenderPass/NextSubpass/EndRenderPass) ----
+        //
+        // Reproduces the old VkRenderPass contract exactly so no pass has to change:
+        //   BeginStage : every attachment UNDEFINED -> *_ATTACHMENT_OPTIMAL (contents discarded; the
+        //                old initialLayout was UNDEFINED)
+        //   BeginSubpass: vkCmdBeginRendering; an attachment is CLEARED in the first subpass that
+        //                uses it and LOADed in later ones (old loadOp CLEAR semantics)
+        //   EndSubpass : vkCmdEndRendering + a barrier to the next subpass (old subpass dependency)
+        //   EndStage   : colour -> SHADER_READ_ONLY, depth -> DEPTH_STENCIL_READ_ONLY,
+        //                swapchain -> PRESENT_SRC (old finalLayouts)
+        void BeginStage(VkCommandBuffer cmd, const RhiSwapchain &swapchain) const;
+        void BeginSubpass(VkCommandBuffer cmd, const RhiSwapchain &swapchain, uint32_t subpass) const;
+        void EndSubpass(VkCommandBuffer cmd, uint32_t subpass) const;
+        void EndStage(VkCommandBuffer cmd, const RhiSwapchain &swapchain) const;
 
         RhiViewport &GetViewport() { return viewport; }
         void SetViewport(const RhiViewport &viewport) { this->viewport = viewport; }
 
         /**
          * Gets the render stage viewport.
-         * @return The the render stage viewport.
+         * @return The render stage viewport.
          */
         [[nodiscard]] const RhiRenderArea &GetRenderArea() const { return renderArea; }
 
@@ -163,7 +190,6 @@ namespace SF::Engine
          */
         [[nodiscard]] bool IsOutOfDate() const { return outOfDate; }
 
-        [[nodiscard]] const RhiRenderpass *GetRenderpass() const { return renderpass.get(); }
         [[nodiscard]] const ImageDepth *GetDepthStencil() const { return depthStencil.get(); }
         [[nodiscard]] const Framebuffer *GetFramebuffer() const { return framebuffer.get(); }
         [[nodiscard]] const std::vector<VkClearValue> &GetClearValues() const { return clearValues; }
@@ -173,12 +199,26 @@ namespace SF::Engine
         [[nodiscard]] bool IsMultisampled(uint32_t subpass) const { return subpassMultisampled[subpass]; }
 
     private:
+        struct Target
+        {
+            VkImage image                  = VK_NULL_HANDLE;
+            VkImageView view               = VK_NULL_HANDLE;
+            VkImageAspectFlags aspect      = VK_IMAGE_ASPECT_COLOR_BIT;
+            uint32_t mipLevels             = 1;
+            VkImageLayout attachmentLayout = VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL;
+            VkImageLayout finalLayout      = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+            bool depth                     = false;
+            bool swapchain                 = false;
+        };
+
+        [[nodiscard]] Target ResolveTarget(const RhiAttachment &attachment, const RhiSwapchain &swapchain) const;
+        [[nodiscard]] bool IsFirstUse(uint32_t subpass, uint32_t binding) const;
+
         std::vector<RhiAttachment> attachments;
         std::vector<RhiSubpassType> subpasses;
 
         RhiViewport viewport;
 
-        std::unique_ptr<RhiRenderpass> renderpass;
         std::unique_ptr<ImageDepth> depthStencil;
         std::unique_ptr<Framebuffer> framebuffer;
 

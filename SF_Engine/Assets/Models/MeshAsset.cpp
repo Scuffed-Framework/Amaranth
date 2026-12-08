@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <filesystem>
+#include <unordered_set>
 
 namespace SF::Engine
 {
@@ -30,11 +31,31 @@ namespace SF::Engine
             const float len = glm::length(v);
             return len > 1e-8f ? v / len : fallback;
         }
+
+        // Local matrix -> TRS. A mirrored matrix (negative determinant) is folded into a negative X scale.
+        // NOTE: negative scale flips triangle winding, so mirrored nodes need a cull-mode flip in the
+        // geometry pass to look right. Rare in practice, not handled yet.
+        void DecomposeLocal(const Mat4 &m, float uniformScale, MeshAsset::Node &out)
+        {
+            out.position = Vec3(m[3]) * uniformScale;
+
+            const Vec3 cx(m[0]), cy(m[1]), cz(m[2]);
+            Vec3 s(glm::length(cx), glm::length(cy), glm::length(cz));
+            if (glm::determinant(glm::mat3(m)) < 0.0f)
+                s.x = -s.x;
+
+            const Vec3 ax = std::abs(s.x) > 1e-8f ? cx / s.x : Vec3(1, 0, 0);
+            const Vec3 ay = std::abs(s.y) > 1e-8f ? cy / s.y : Vec3(0, 1, 0);
+            const Vec3 az = std::abs(s.z) > 1e-8f ? cz / s.z : Vec3(0, 0, 1);
+
+            out.rotation = Rotation(glm::quat_cast(glm::mat3(ax, ay, az)));
+            out.scale    = s;
+        }
     } // namespace
 
     bool MeshAsset::EnsureLoaded()
     {
-        if (!parts.empty())
+        if (!nodes.empty())
             return true;
 
         loadError.clear();
@@ -48,8 +69,7 @@ namespace SF::Engine
         Assimp::Importer importer;
         importer.SetPropertyInteger(AI_CONFIG_PP_SBP_REMOVE, aiPrimitiveType_POINT | aiPrimitiveType_LINE);
 
-        // aiProcess_PreTransformVertices is deliberately NOT used: we bake node transforms ourselves so each
-        // material stays its own part.
+        // aiProcess_PreTransformVertices is deliberately NOT used: the node hierarchy is kept.
         unsigned flags =
                 aiProcess_Triangulate | aiProcess_SortByPType | aiProcess_GenUVCoords | aiProcess_ValidateDataStructure;
         if (settings.joinIdenticalVertices)
@@ -74,127 +94,191 @@ namespace SF::Engine
             return false;
         }
 
-        std::vector<Part> built;
-        Vec3 bmin(FLT_MAX);
-        Vec3 bmax(-FLT_MAX);
         uint32_t skinned = 0;
         uint32_t skipped = 0;
+
+        // One material / GPU mesh per assimp material / mesh, shared by every node that references them.
+        std::vector<std::shared_ptr<MeshMaterial>> materialCache(scene->mNumMaterials);
+        std::vector<std::shared_ptr<Mesh>> meshCache(scene->mNumMeshes);
+        std::vector<bool> meshAttempted(scene->mNumMeshes, false);
+
+        const auto getMaterial = [&](unsigned index) -> std::shared_ptr<MeshMaterial>
+        {
+            if (index >= scene->mNumMaterials)
+                return std::make_shared<MeshMaterial>();
+
+            auto &slot = materialCache[index];
+            if (slot)
+                return slot;
+
+            slot                  = std::make_shared<MeshMaterial>();
+            const aiMaterial *mat = scene->mMaterials[index];
+
+            aiColor4D color;
+            if (mat->Get(AI_MATKEY_BASE_COLOR, color) == AI_SUCCESS ||
+                mat->Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS)
+                slot->baseColor = Color(Vec4(color.r, color.g, color.b, color.a));
+
+            float factor = 0.0f;
+            if (mat->Get(AI_MATKEY_METALLIC_FACTOR, factor) == AI_SUCCESS)
+                slot->metallicFactor = factor;
+            if (mat->Get(AI_MATKEY_ROUGHNESS_FACTOR, factor) == AI_SUCCESS)
+                slot->roughnessFactor = factor;
+
+            aiColor3D emissive;
+            if (mat->Get(AI_MATKEY_COLOR_EMISSIVE, emissive) == AI_SUCCESS)
+                slot->emissiveFactor = std::max({emissive.r, emissive.g, emissive.b});
+
+            // TODO: texture slots (albedo / normal / metal-rough / emissive) once ImageAsset import is wired in.
+            return slot;
+        };
+
+        const auto getMesh = [&](unsigned index) -> std::shared_ptr<Mesh>
+        {
+            if (meshAttempted[index])
+                return meshCache[index];
+            meshAttempted[index] = true;
+
+            const aiMesh *m = scene->mMeshes[index];
+            if (m->mPrimitiveTypes != aiPrimitiveType_TRIANGLE || m->mNumVertices == 0 || m->mNumFaces == 0)
+            {
+                ++skipped;
+                return nullptr;
+            }
+            if (m->HasBones())
+                ++skinned;
+
+            std::vector<Vertex> verts(m->mNumVertices);
+            for (unsigned v = 0; v < m->mNumVertices; ++v)
+            {
+                const aiVector3D &p = m->mVertices[v];
+                Vertex &out         = verts[v];
+
+                out.position = Vec3(p.x, p.y, p.z) * settings.scale;
+
+                if (m->HasNormals())
+                    out.normal = SafeNormalize(Vec3(m->mNormals[v].x, m->mNormals[v].y, m->mNormals[v].z), Vec3(0, 1, 0));
+                else
+                    out.normal = Vec3(0, 1, 0);
+
+                if (m->HasTextureCoords(0))
+                    out.texCoord =
+                            Vec3(m->mTextureCoords[0][v].x, m->mTextureCoords[0][v].y, m->mTextureCoords[0][v].z);
+
+                if (m->HasTangentsAndBitangents())
+                    out.tangent =
+                            SafeNormalize(Vec3(m->mTangents[v].x, m->mTangents[v].y, m->mTangents[v].z), Vec3(1, 0, 0));
+                else
+                    out.tangent = Vec3(1, 0, 0);
+            }
+
+            std::vector<uint32_t> indices;
+            indices.reserve(static_cast<size_t>(m->mNumFaces) * 3);
+            for (unsigned f = 0; f < m->mNumFaces; ++f)
+            {
+                const aiFace &face = m->mFaces[f];
+                if (face.mNumIndices != 3)
+                    continue;
+                indices.push_back(face.mIndices[0]);
+                indices.push_back(face.mIndices[1]);
+                indices.push_back(face.mIndices[2]);
+            }
+            if (indices.empty())
+            {
+                ++skipped;
+                return nullptr;
+            }
+
+            try
+            {
+                auto mesh          = std::make_shared<Mesh>(verts, indices);
+                mesh->defaultMaterial = getMaterial(m->mMaterialIndex);
+                meshCache[index]   = mesh;
+            } catch (const std::exception &e)
+            {
+                Log::Error("MeshAsset '{}': GPU upload of '{}' failed: {}", name, m->mName.C_Str(), e.what());
+            }
+            return meshCache[index];
+        };
+
+        std::vector<Node> built;
+        Vec3 bmin(FLT_MAX);
+        Vec3 bmax(-FLT_MAX);
+        bool anyGeometry = false;
 
         struct Frame
         {
             const aiNode *node;
+            int32_t parent;
             Mat4 parentWorld;
         };
         std::vector<Frame> stack;
-        stack.push_back({scene->mRootNode, Mat4(1.0f)});
+        stack.push_back({scene->mRootNode, -1, Mat4(1.0f)});
 
         while (!stack.empty())
         {
             const Frame frame = stack.back();
             stack.pop_back();
-            const Mat4 world = frame.parentWorld * ToGlm(frame.node->mTransformation);
 
-            const glm::mat3 linear    = glm::mat3(world);
-            const glm::mat3 normalMat = glm::transpose(glm::inverse(linear));
-            const bool mirrored       = glm::determinant(linear) < 0.0f; // flips triangle winding
+            const Mat4 local = ToGlm(frame.node->mTransformation);
+            const Mat4 world = frame.parentWorld * local;
 
+            const auto index = static_cast<int32_t>(built.size());
+            {
+                Node n;
+                n.name = frame.node->mName.length > 0 ? std::string(frame.node->mName.C_Str())
+                                                      : name + "_" + std::to_string(index);
+                n.parent = frame.parent;
+                DecomposeLocal(local, settings.scale, n);
+                built.push_back(std::move(n));
+            }
+
+            // Collect this node's usable meshes.
+            std::vector<unsigned> meshIndices;
             for (unsigned mi = 0; mi < frame.node->mNumMeshes; ++mi)
             {
-                const aiMesh *m = scene->mMeshes[frame.node->mMeshes[mi]];
-                if (m->mPrimitiveTypes != aiPrimitiveType_TRIANGLE || m->mNumVertices == 0 || m->mNumFaces == 0)
-                {
-                    ++skipped;
+                const unsigned meshIndex = frame.node->mMeshes[mi];
+                if (!getMesh(meshIndex))
                     continue;
-                }
-                if (m->HasBones())
-                    ++skinned;
+                meshIndices.push_back(meshIndex);
 
-                std::vector<Vertex> verts(m->mNumVertices);
+                const aiMesh *m = scene->mMeshes[meshIndex];
                 for (unsigned v = 0; v < m->mNumVertices; ++v)
                 {
                     const aiVector3D &p = m->mVertices[v];
-                    Vertex &out         = verts[v];
-
-                    out.position = Vec3(world * Vec4(p.x, p.y, p.z, 1.0f)) * settings.scale;
-
-                    if (m->HasNormals())
-                    {
-                        const aiVector3D &n = m->mNormals[v];
-                        out.normal          = SafeNormalize(normalMat * Vec3(n.x, n.y, n.z), Vec3(0, 1, 0));
-                    } else
-                        out.normal = Vec3(0, 1, 0);
-
-                    if (m->HasTextureCoords(0))
-                        out.texCoord =
-                                Vec3(m->mTextureCoords[0][v].x, m->mTextureCoords[0][v].y, m->mTextureCoords[0][v].z);
-
-                    if (m->HasTangentsAndBitangents())
-                    {
-                        const aiVector3D &t = m->mTangents[v];
-                        out.tangent         = SafeNormalize(linear * Vec3(t.x, t.y, t.z), Vec3(1, 0, 0));
-                    } else
-                        out.tangent = Vec3(1, 0, 0);
-
-                    bmin = glm::min(bmin, out.position);
-                    bmax = glm::max(bmax, out.position);
+                    const Vec3 wp       = Vec3(world * Vec4(p.x, p.y, p.z, 1.0f)) * settings.scale;
+                    bmin                = glm::min(bmin, wp);
+                    bmax                = glm::max(bmax, wp);
                 }
+            }
 
-                std::vector<uint32_t> indices;
-                indices.reserve(static_cast<size_t>(m->mNumFaces) * 3);
-                for (unsigned f = 0; f < m->mNumFaces; ++f)
+            if (meshIndices.size() == 1)
+            {
+                built[static_cast<size_t>(index)].mesh = meshCache[meshIndices[0]];
+                anyGeometry                            = true;
+            } else
+            {
+                // Several materials on one node: one child per mesh under the (group) node.
+                for (const unsigned meshIndex: meshIndices)
                 {
-                    const aiFace &face = m->mFaces[f];
-                    if (face.mNumIndices != 3)
-                        continue;
-                    indices.push_back(face.mIndices[0]);
-                    indices.push_back(face.mIndices[mirrored ? 2 : 1]);
-                    indices.push_back(face.mIndices[mirrored ? 1 : 2]);
+                    const aiMesh *m = scene->mMeshes[meshIndex];
+
+                    Node child;
+                    child.name   = m->mName.length > 0
+                                           ? std::string(m->mName.C_Str())
+                                           : built[static_cast<size_t>(index)].name + "_" + std::to_string(built.size());
+                    child.parent = index;
+                    child.mesh   = meshCache[meshIndex];
+                    built.push_back(std::move(child));
+                    anyGeometry = true;
                 }
-                if (indices.empty())
-                {
-                    ++skipped;
-                    continue;
-                }
-
-                Part part;
-                part.name =
-                        m->mName.length > 0 ? std::string(m->mName.C_Str()) : std::string(frame.node->mName.C_Str());
-                if (part.name.empty())
-                    part.name = name + "_" + std::to_string(built.size());
-                part.vertexCount   = m->mNumVertices;
-                part.triangleCount = static_cast<uint32_t>(indices.size() / 3);
-
-                if (m->mMaterialIndex < scene->mNumMaterials)
-                {
-                    const aiMaterial *mat = scene->mMaterials[m->mMaterialIndex];
-                    aiColor4D color;
-                    if (mat->Get(AI_MATKEY_BASE_COLOR, color) == AI_SUCCESS ||
-                        mat->Get(AI_MATKEY_COLOR_DIFFUSE, color) == AI_SUCCESS)
-                        part.baseColor = Vec4(color.r, color.g, color.b, color.a);
-
-                    float factor = 0.0f;
-                    if (mat->Get(AI_MATKEY_METALLIC_FACTOR, factor) == AI_SUCCESS)
-                        part.metallic = factor;
-                    if (mat->Get(AI_MATKEY_ROUGHNESS_FACTOR, factor) == AI_SUCCESS)
-                        part.roughness = factor;
-                }
-
-                try
-                {
-                    part.mesh = std::make_shared<Mesh>(verts, indices);
-                } catch (const std::exception &e)
-                {
-                    Log::Error("MeshAsset '{}': GPU upload of '{}' failed: {}", name, part.name, e.what());
-                    continue;
-                }
-                built.push_back(std::move(part));
             }
 
             for (unsigned c = frame.node->mNumChildren; c-- > 0;)
-                stack.push_back({frame.node->mChildren[c], world});
+                stack.push_back({frame.node->mChildren[c], index, world});
         }
 
-        if (built.empty())
+        if (!anyGeometry)
         {
             loadError = "the file contains no triangle geometry";
             Log::Error("MeshAsset '{}': {}", name, loadError);
@@ -209,10 +293,39 @@ namespace SF::Engine
         if (skipped > 0)
             Log::Warning("MeshAsset '{}': skipped {} non-triangle or empty mesh(es).", name, skipped);
 
-        parts     = std::move(built);
+        nodes     = std::move(built);
         boundsMin = bmin;
         boundsMax = bmax;
         return true;
+    }
+
+    uint32_t MeshAsset::GetMeshCount() const
+    {
+        std::unordered_set<const Mesh *> unique;
+        for (const auto &n: nodes)
+            if (n.mesh)
+                unique.insert(n.mesh.get());
+        return static_cast<uint32_t>(unique.size());
+    }
+
+    uint32_t MeshAsset::GetVertexCount() const
+    {
+        std::unordered_set<const Mesh *> unique;
+        uint32_t total = 0;
+        for (const auto &n: nodes)
+            if (n.mesh && unique.insert(n.mesh.get()).second)
+                total += n.mesh->GetVertexCount();
+        return total;
+    }
+
+    uint32_t MeshAsset::GetTriangleCount() const
+    {
+        std::unordered_set<const Mesh *> unique;
+        uint32_t total = 0;
+        for (const auto &n: nodes)
+            if (n.mesh && unique.insert(n.mesh.get()).second)
+                total += n.mesh->GetIndexCount() / 3;
+        return total;
     }
 
     void MeshAsset::SerializeImportSettings(XMLNode &node) const

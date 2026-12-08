@@ -9,14 +9,16 @@
 #pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 namespace SF::Engine
 {
-    Cubemap::Cubemap(File filename, std::string fileSuffix, VkFilter filter, VkSamplerAddressMode addressMode,
-                     bool anisotropic, bool mipmap) :
+    Cubemap::Cubemap(std::filesystem::path filename, std::string fileSuffix, VkFilter filter,
+                     VkSamplerAddressMode addressMode, bool anisotropic, bool mipmap) :
         Image(filter, addressMode, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
               VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
               VK_FORMAT_R8G8B8A8_UNORM, 1, 6, {0, 0, 1}),
-        filename(std::move(filename)), fileSuffix(std::move(fileSuffix)), anisotropic(anisotropic), mipmap(mipmap)
+        filename(std::move(filename)), fileSuffix(std::move(fileSuffix))
     {
-        // Load();
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
+        Load();
     }
 
     Cubemap::Cubemap(const UVec2 &extent, VkFormat format, VkImageLayout layout, VkImageUsageFlags usage,
@@ -25,9 +27,11 @@ namespace SF::Engine
         Image(filter, addressMode, samples, layout,
               usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
               format, 1, 6, {extent.x, extent.y, 1}),
-        anisotropic(anisotropic), mipmap(mipmap), components(4)
+        components(4)
     {
-        // Load();
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
+        Load();
     }
 
     Cubemap::Cubemap(std::unique_ptr<Bitmap> &&bitmap, VkFormat format, VkImageLayout layout, VkImageUsageFlags usage,
@@ -36,9 +40,11 @@ namespace SF::Engine
         Image(filter, addressMode, samples, layout,
               usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
               format, 1, 6, {bitmap->GetSize().x, bitmap->GetSize().y, 1}),
-        anisotropic(anisotropic), mipmap(mipmap), components(bitmap->GetBytesPerPixel())
+        components(bitmap->GetBytesPerPixel())
     {
-        // Load(std::move(bitmap));
+        Image::anisotropic = anisotropic;
+        Image::mipmap      = mipmap;
+        Load(std::move(bitmap));
     }
 
     std::unique_ptr<Bitmap> Cubemap::GetBitmap(uint32_t mipLevel) const
@@ -88,17 +94,15 @@ namespace SF::Engine
         vmaDestroyBuffer(*RenderSystem::Get()->GetAllocator(), stagingBuffer, stagingAllocation);
     }
 
-    // Replaced by ImageAsset
-    /*
     void Cubemap::Load(std::unique_ptr<Bitmap> loadBitmap)
     {
-        if (!filename.Exists() && !loadBitmap)
+        if (!filename.empty() && !loadBitmap)
         {
             uint8_t *offset = nullptr;
 
             for (const auto &side: fileSides)
             {
-                Bitmap bitmapSide(filename/side + fileSuffix));
+                Bitmap bitmapSide(filename / (side + fileSuffix));
                 auto lengthSide = bitmapSide.GetLength();
 
                 if (!loadBitmap)
@@ -178,6 +182,5 @@ namespace SF::Engine
                                   arrayLayers, 0);
         }
     }
-    */
 } // namespace SF::Engine
 #pragma GCC diagnostic pop

@@ -5,15 +5,17 @@
 #include <Rendering/Camera/Camera.hpp>
 #include "SystemHolder.hpp"
 
-#include <Rendering/Lighting/LitMeshSFERenderpass.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
+#include <Math/Transform.hpp>
+#include <Rendering/Visuals/Lighting/Light.hpp>
+#include <Rendering/Visuals/Lighting/LitMeshSFERenderpass.hpp>
+#include <Rendering/Visuals/Material/Material.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/AtmosphereSFERenderpass.hpp>
 
 #include <Assets/AssetPipeline.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
 #include <Rendering/Visuals/Sky/Clouds/CloudSFERenderpass.hpp>
 #include <Scene/SceneRenderer.hpp>
-#include <Scene/Types.hpp>
 #include "SceneSerialization.hpp"
 
 #include <Controllers/CameraController.hpp>
@@ -29,6 +31,9 @@
 
 namespace SF::Engine
 {
+    // A scene is an EntityHolder plus systems. There are no scene-side entity types or caches:
+    // an entity is whatever its components say it is (Light = a light, Mesh = drawable, ...), and
+    // lights / drawables are found by querying components.
     // todo: can we move some boilerplate out of this class?
     class Scene : public virtual rocket::trackable, public Serializable
     {
@@ -36,8 +41,9 @@ namespace SF::Engine
         friend class SceneRenderer;
 
     public:
-        // can't we just screw everyone over who made their project in a past version? (or auto upgrade them)
-        static constexpr int kSceneVersion = 2;
+        // 3: flat "Entity" list (every component serialized by type name), replaces the 2.x Object/Light nodes.
+        // Files older than that are refused rather than half-loaded.
+        static constexpr int kSceneVersion = 3;
 
         // populateDefaults = false lets subclasses start from an empty scene instead of
         // getting the sun / point light / cube / floor.
@@ -71,22 +77,29 @@ namespace SF::Engine
         }
         void ClearSystems();
 
+        // ---- Entities ----------------------------------------------------------------------------------------
         Entity *GetEntity(const std::string &name) const;
         Entity *GetEntity(const EntityId &id);
         Entity *CreateEntity();
         EntityHolder *GetEntities() { return &entities; }
         std::vector<Entity *> QueryAllEntities() const;
 
-        // Also purges SceneObject / SceneLight caches for the entity and its whole subtree.
+        Entity *AddEntity(const std::string &name, Entity *parent = nullptr);
+        Entity *AddEntity(const std::string &name, const Transform &transform, Entity *parent = nullptr);
+
+        // Entity + Mesh (builtin primitive: __cube__, __sphere__, __quad__) + MeshMaterial.
+        Entity *AddBuiltinMesh(const std::string &name, const char *builtin, Entity *parent = nullptr);
+
+        // Entity + Light component. Position / direction are driven by the entity's Transform.
+        Entity *AddLight(const std::string &name, Lighting::LightType type, const Vec3 &color, float intensity,
+                         const Vec3 &position, Rotation rotation, Entity *parent = nullptr);
+        Entity *AddLight(const std::string &name, Lighting::LightType type, const Vec3 &color, float intensity,
+                         const Transform &transform, Entity *parent = nullptr);
+
+        // Deferred (safe mid-frame): the entity and its subtree are marked and destroyed at the end of Update().
+        // Marked entities are already skipped by GetLights() and the renderer.
         void RemoveEntity(Entity *entity);
 
-        void AddEntity(const std::string &name, Entity *parent = nullptr)
-        {
-            if (!parent)
-                entities.CreateEntity(name);
-            else
-                entities.CreateChildEntity(parent, name);
-        }
         void ReparentEntity(EntityId childId, EntityId newParentId)
         {
             auto *child     = entities.FindById(childId);
@@ -112,6 +125,23 @@ namespace SF::Engine
 
         void ClearEntities();
 
+        // Enabled Light components on live entities (active in hierarchy, not marked for removal).
+        std::vector<Light *> GetLights();
+
+        // First enabled directional light as of the last SyncLights(); null if there is none.
+        // Only valid until the entity set next changes, so don't hold on to it.
+        [[nodiscard]] const Light *GetSunLight() const { return sunLight_; }
+
+        // True if `e` and every ancestor is active and none is marked for removal.
+        static bool IsEntityLive(const Entity *e)
+        {
+            for (; e; e = e->GetParent())
+                if (!e->IsActive() || e->IsMarkedForRemoval())
+                    return false;
+            return true;
+        }
+
+        // ---- Camera / rendering ------------------------------------------------------------------------------
         CameraController *GetCamera() const { return cameraController_.get(); }
         void SetCamera(std::unique_ptr<CameraController> c) { cameraController_ = std::move(c); }
 
@@ -135,9 +165,10 @@ namespace SF::Engine
             return GetRenderer()->GetSFERenderpass<T>();
         }
 
+        // ---- Files -------------------------------------------------------------------------------------------
         // Atomic save (temp file + rename).
         bool SaveXML(const std::string &filename = "scene.xml") const;
-        // Returns false if the file couldn't be parsed or was written by a newer version.
+        // Returns false if the file couldn't be parsed or was written by an incompatible version.
         // Prefer OpenScene() (deferred, safe mid-frame) over calling this directly on a live scene.
         bool ReadXML(const std::string &filename = "scene.xml");
 
@@ -157,10 +188,7 @@ namespace SF::Engine
             initialized_ = false;
             ClearSystems();
             ClearEntities();
-            objects_.clear();
-            lights_.clear();
-            selectedObj_   = -1;
-            selectedLight_ = -1;
+            sunLight_ = nullptr;
             // The renderer is owned by RenderSystem and gets replaced by the next scene;
             // don't keep dangling pointers to it or its passes.
             sceneRenderer_ = nullptr;
@@ -168,6 +196,20 @@ namespace SF::Engine
             atmoPass_      = nullptr;
             cloudPass_     = nullptr;
         }
+
+        /**
+         * Places an imported asset in the scene at `position` (world units).
+         *  - MeshAsset : the model's node tree, one entity per node (Transform, plus Mesh + MeshMaterial on
+         *                nodes that carry geometry). The root rests its lowest point on `position`.
+         *  - ImageAsset: a textured quad standing on `position`, aspect-correct, 1 unit tall.
+         *  - AudioAsset: an emitter entity carrying an AudioClip (not auto-played).
+         * Returns the new root entity, or nullptr if the asset can't be placed (type unsupported / load failed).
+         */
+        Entity *InstantiateAsset(const std::shared_ptr<AssetBase> &asset, const Vec3 &position,
+                                 Entity *parent = nullptr);
+
+        std::string GetName() const { return name; }
+        static const ImageDepth *GetDepthTexture();
 
     protected:
         // Subclasses can set these before Initialize() to opt out of / into features.
@@ -203,38 +245,21 @@ namespace SF::Engine
 
         std::chrono::steady_clock::time_point lastFrameTime_;
 
-        int selectedObj_   = -1;
-        int selectedLight_ = -1;
+        const Light *sunLight_ = nullptr;
 
         std::filesystem::path scenePath_;
+        std::string name;
 
-        // NOTE: uses the local Transform::position / rotation. For parented lights this is
-        // wrong if Transform is local-space; swap in the world-space accessor if you have one.
-        void SyncLightTransforms() const
-        {
-            for (auto &sl: lights_)
-            {
-                auto *light      = sl->GetComponent<Light>();
-                const Mat4 world = sl->GetComponent<Transform>()->ToWorldMatrix();
-
-                light->position = Vec3(world[3]);
-                if (light->type == Lighting::LightType::Directional)
-                    light->direction =
-                            glm::normalize(Vec3(world * Vec4(0.f, -1.f, 0.f, 0.f))); // w=0: ignores translation
-            }
-        }
-        void RebuildLightManager()
-        {
-            if (!GetLightManager())
-                return;
-            GetLightManager()->ClearLights();
-            for (auto &sl: lights_)
-                GetLightManager()->AddLight(*sl->GetComponent<Light>());
-        }
+        // Pulls every live Light's position / direction from its entity's world transform, rebuilds the
+        // LightManager from them and refreshes sunLight_.
+        void SyncLights();
 
         void PopulateDefaults(); // sun, point light, cube, floor
-        static void ResolveBuiltinMesh(SceneObject *obj);
-        static void ResolveAssetRefs(SceneObject *obj); // meshAsset / albedoAsset / audioAsset -> live resources
+
+        // Mesh handle -> shared GPU mesh (builtin by sourcePath, otherwise by MeshAsset UUID + node).
+        // Needs the renderer, so it runs from Initialize() / after load / when an entity is placed.
+        static void ResolveMesh(Mesh &mesh);
+        void ResolveMeshes();
 
         static bool IsAncestorOrSelf(const Entity *anc, const Entity *e)
         {
@@ -243,56 +268,6 @@ namespace SF::Engine
                     return true;
             return false;
         }
-
-        std::string name;
-
-    public:
-        std::string GetName() const { return name; }
-        static const ImageDepth *GetDepthTexture();
-
-        SceneObject *AddObject(const std::string &name, Entity *parent = nullptr);
-        SceneObject *AddObject(const std::string &name, const Transform &transform, Entity *parent = nullptr);
-        SceneLight *AddLight(const std::string &name, Lighting::LightType type, const Vec3 &color, float intensity,
-                             const Vec3 &position, Rotation rotation, Entity *parent = nullptr);
-
-        SceneLight *AddLight(const std::string &name, Lighting::LightType type, const Vec3 &color, float intensity,
-                             const Transform &transform, Entity *parent = nullptr);
-
-        void RemoveObject(SceneObject *obj);
-        void RemoveLight(SceneLight *light);
-
-        /**
-         * Places an imported asset in the scene at `position` (world units).
-         *  - MeshAsset : one SceneObject, or an empty SceneObject group with one child per part (multi-material).
-         *  - ImageAsset: a textured quad standing on `position`, aspect-correct, 1 unit tall.
-         *  - AudioAsset: an emitter SceneObject carrying an AudioClip (not auto-played).
-         * Returns the new (root) object, or nullptr if the asset can't be placed (type unsupported / load failed).
-         */
-        SceneObject *InstantiateAsset(const std::shared_ptr<AssetBase> &asset, const Vec3 &position,
-                                      Entity *parent = nullptr);
-
-        const std::vector<SceneObject *> &GetObjects() const { return objects_; }
-        const std::vector<SceneLight *> &GetLights() const { return lights_; }
-
-        std::vector<SceneLight *> GetAllLights(Scene *scene) { return scene->lights_; }
-
-    private:
-        // Non-owning flat caches for fast iteration (rendering, serialization,
-        // hierarchy UI). Real ownership lives in the Entity tree inside
-        // `entities` (EntityHolder -> EntityRegistry -> roots/children).
-        std::vector<SceneObject *> objects_;
-        std::vector<SceneLight *> lights_;
-
-        // entity -> {kind, index}; kind: 1 = objects_[index], 2 = lights_[index]
-        using IndexMap = std::unordered_map<const Entity *, std::pair<int, int>>;
-
-        // Returns the nearest SceneObject/SceneLight ancestor (plain Entity ancestors are skipped,
-        // since they are not serialized).
-        // kind: 0 = root, 1 = objects_[index] is the parent, 2 = lights_[index] is the parent
-        static std::pair<int, int> FindParentRef(const Entity *e, const IndexMap &idx);
-
-        void PurgeFromCaches(Entity *rootEntity);
-        void RemoveEntitySubtree(Entity *rootEntity);
     };
 
     inline constexpr std::string_view SceneFileExtension = ".scene";

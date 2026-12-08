@@ -1,7 +1,6 @@
 #pragma once
 #include <Gui/ImGui/ocornut/imgui.h>
 #include <Rendering/Camera/EditorCamera.hpp>
-#include <Scene/Types.hpp>
 #include <cstdio>
 #include <string>
 #include <vector>

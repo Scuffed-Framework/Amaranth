@@ -3,6 +3,9 @@
 #ifdef Bool
     #undef Bool
 #endif
+#ifdef None
+    #undef None
+#endif
 
 #include <slang-com-ptr.h>
 #include <slang.h>

@@ -1,5 +1,5 @@
 #pragma once
-#include <UtilityClasses/UUID.hpp>
+#include <Core/UUID.hpp>
 #include <string>
 
 namespace SF::Engine

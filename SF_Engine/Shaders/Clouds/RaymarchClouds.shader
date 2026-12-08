@@ -34,14 +34,12 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
     // Get evaluate uv in full resolution.
     const float2 uv = (float2(fullResWorkPos) + float2(0.5f)) / float2(fullResSize);
 
-    float blueNoise = BlueNoiseErrorDistrib(workPos.x, workPos.y, 0, 0u);
-
-    // Offset retarget for new seeds each frame
-    uint2 offset = uint2(float2(0.754877669, 0.569840296) * (kCloud.frameIndex.x) * uint2(texSize));
-    uint2 offsetId = workPos.xy + offset;
-    offsetId.x = offsetId.x % texSize.x;
-    offsetId.y = offsetId.y % texSize.y;
-    float blueNoise2 = BlueNoiseErrorDistrib(offsetId.x, offsetId.y, 0, 0u);
+    // Start-of-march jitter. The stream is seeded per quarter-res block and the SAMPLE INDEX is the frame, so over the 16-frame Bayer
+    // cycle each block gets 16 stratified (Sobol/Owen) offsets instead of 16 independent random ones. The old version re-seeded a
+    // different random pixel every frame, so the temporal pass never converged and whole 4x4 blocks shimmered.
+    const uint frameSample = (uint)kCloud.frameIndex;
+    float blueNoise2 = BlueNoiseErrorDistrib((uint)workPos.x, (uint)workPos.y, frameSample, 0u);
+    float fogNoise = BlueNoiseErrorDistrib((uint)workPos.x, (uint)workPos.y, frameSample, 1u);
 
     // Same unprojection as Composite.shader (reverse-z far plane).
     float4 clipSpace = float4(uv.x * 2.0f - 1.0f, uv.y * 2.0f - 1.0f, 0.5, 1.0); // z=0.5: z=0 is w=0 (infinite far) with reverse-z -> NaN
@@ -101,7 +99,7 @@ void main(uint3 dispatchThreadID : SV_DispatchThreadID)
     float depth = 0.0; // reverse z.
     float4 fogLighting = float4(0.0, 0.0, 0.0, 0.0);
 
-    float4 cloudColor = cloudColorCompute(kCloud, kAtmo, uv, blueNoise2, depth, workPos, rayDir, true, fogLighting, blueNoise2);
+    float4 cloudColor = cloudColorCompute(kCloud, kAtmo, uv, blueNoise2, depth, workPos, rayDir, true, fogLighting, fogNoise);
 
     if (anyBadFloat(depth))
     {

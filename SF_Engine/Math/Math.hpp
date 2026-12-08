@@ -47,29 +47,11 @@
 
 namespace SF::Engine
 {
-    inline constexpr float Pi       = 3.14159265358979323846f;
-    inline constexpr float TwoPi    = 2.0f * Pi;
-    inline constexpr float HalfPi   = 0.5f * Pi;
-    inline constexpr float DegToRad = Pi / 180.0f;
-    inline constexpr float RadToDeg = 180.0f / Pi;
-
-    namespace Extensions
-    {
-        template<std::floating_point T = float>
-        static constexpr T Pi = T(3.14159265358979323846);
-
-        template<std::floating_point T = float>
-        static constexpr T TwoPi = T(2) * Pi<T>;
-
-        template<std::floating_point T = float>
-        static constexpr T HalfPi = T(0.5) * Pi<T>;
-
-        template<std::floating_point T = float>
-        static constexpr T DegToRad = Pi<T> / T(180);
-
-        template<std::floating_point T = float>
-        static constexpr T RadToDeg = T(180) / Pi<T>;
-    }; // namespace Extensions
+    inline constexpr auto Pi       = std::numbers::pi;
+    inline constexpr auto TwoPi    = 2.0 * Pi;
+    inline constexpr auto HalfPi   = 0.5f * Pi;
+    inline constexpr auto DegToRad = Pi / 180.0f;
+    inline constexpr auto RadToDeg = 180.0f / Pi;
 
     /**
      * @brief Concept for arithmetic types
@@ -462,7 +444,7 @@ namespace SF::Engine
          * @return The smoothly interpolated value
          */
         template<FloatingPoint T = float>
-        static constexpr T Smootherstep(T edge0, T edge1, T x) noexcept
+        static constexpr T SmootherStep(T edge0, T edge1, T x) noexcept
         {
             T t = std::clamp((x - edge0) / (edge1 - edge0), T(0), T(1));
             return t * t * t * (t * (t * T(6) - T(15)) + T(10));

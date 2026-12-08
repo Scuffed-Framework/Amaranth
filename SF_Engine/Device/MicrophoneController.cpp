@@ -1,7 +1,7 @@
 #include "MicrophoneController.hpp"
 #include <Engine/Log/Log.hpp>
 #include <SDL3/SDL.h>
-#include <UtilityClasses/StlExtensions.hpp>
+#include <Core/StlExtensions.hpp>
 
 #include <algorithm>
 #include <cmath>

@@ -12,7 +12,9 @@
 #include <functional>
 #include <memory>
 #include <string>
+#include <unordered_map>
 #include <utility>
+#include <variant>
 #include <vector>
 
 namespace fs = std::filesystem;
@@ -58,6 +60,7 @@ namespace SF::Engine
         File() = default;
         explicit File(const std::string &path);
         File(fs::path path);
+
         File(const File &other);
         File(File &&other) noexcept;
         ~File();
@@ -113,6 +116,21 @@ namespace SF::Engine
 
         static bool Rename(const std::string &oldPath, const std::string &newPath);
         bool Rename(const std::string &newName);
+
+        static bool CreateSymLink(const std::filesystem::path &from, const std::filesystem::path &to);
+
+        static std::filesystem::path NormalizePath(const std::filesystem::path &p)
+        {
+            return std::filesystem::absolute(p).lexically_normal();
+        }
+        
+        static bool SamePath(const fs::path &a, const fs::path &b)
+        {
+            std::error_code ec;
+            if (fs::equivalent(a, b, ec) && !ec)
+                return true;
+            return NormalizePath(a) == NormalizePath(b);
+        }
 
         // File information
         std::string GetName() const;
@@ -362,16 +380,8 @@ namespace SF::Engine
         return reinterpret_cast<const T *>(m_data);
     }
 
-    struct DataInput
-    {
-        File *file   = nullptr;
-        void *memory = nullptr;
-    };
-
-    inline bool operator==(const DataInput &lhs, const DataInput &rhs)
-    {
-        return lhs.file == rhs.file && lhs.memory == rhs.memory;
-    }
+    // add more ways if needed
+    using InputDataVariant = std::variant<File *, void *, std::span<const uint8_t>>;
 
     inline std::string SanitizeFileName(std::string s)
     {
@@ -382,14 +392,3 @@ namespace SF::Engine
     }
 
 } // namespace SF::Engine
-
-template<>
-struct std::hash<SF::Engine::DataInput>
-{
-    size_t operator()(const SF::Engine::DataInput &d) const noexcept
-    {
-        size_t h1 = std::hash<void *>{}(static_cast<void *>(d.file));
-        size_t h2 = std::hash<void *>{}(d.memory);
-        return h1 ^ (h2 << 1);
-    }
-}; // namespace std

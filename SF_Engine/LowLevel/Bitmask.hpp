@@ -2,8 +2,6 @@
 
 namespace SF::Engine
 {
-
-    // Wrapper type for enum Bitmasks
     template<typename Enum, typename = std::enable_if_t<std::is_enum_v<Enum>>>
     class Bitmask
     {

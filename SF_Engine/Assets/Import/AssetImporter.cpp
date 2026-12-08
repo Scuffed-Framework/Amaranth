@@ -181,16 +181,13 @@ namespace SF::Engine
         switch (kind)
         {
             case ImportKind::Model:
-                asset       = std::make_shared<MeshAsset>();
-                asset->type = AssetType::Mesh;
+                asset = std::make_shared<MeshAsset>();
                 break;
             case ImportKind::Audio:
-                asset       = std::make_shared<AudioAsset>();
-                asset->type = AssetType::Audio;
+                asset = std::make_shared<AudioAsset>();
                 break;
             case ImportKind::Image:
-                asset       = std::make_shared<ImageAsset<Image2d>>();
-                asset->type = AssetType::Texture;
+                asset = std::make_shared<ImageAsset<Image2d>>();
                 break;
             default:
                 break;

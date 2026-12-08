@@ -1,6 +1,6 @@
 #pragma once
+#include <Core/UUID.hpp>
 #include <Device/MicrophoneController.hpp>
-#include <UtilityClasses/UUID.hpp>
 #include <cstdint>
 #include <string>
 

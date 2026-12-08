@@ -5,8 +5,8 @@
 #include <unordered_map>
 
 #include <Math/BasicMath.hpp>
-#include <Rendering/Mesh/Vertex.hpp>
 #include <Rendering/RHI/Memory/Buffer.hpp>
+#include <Rendering/Visuals/Mesh/Vertex.hpp>
 
 // Cool feature idea:
 // import whole .blend files and set up meshes, cameras, and lights.

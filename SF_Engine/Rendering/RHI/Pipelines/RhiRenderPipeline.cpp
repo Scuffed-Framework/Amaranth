@@ -68,6 +68,50 @@ namespace SF::Engine
         CreatePipelinePolygon();
     }
 
+    RenderTargetFormats RenderTargetFormats::FromStage(const std::pair<uint32_t, uint32_t> &stage)
+    {
+        const auto *renderStage = RenderSystem::Get()->GetRenderStage(stage.first);
+        const auto formats      = renderStage->GetSubpassFormats(stage.second);
+
+        RenderTargetFormats out;
+        out.color   = formats.color;
+        out.depth   = formats.depth;
+        out.samples = renderStage->IsMultisampled(stage.second)
+                              ? RenderSystem::Get()->GetPhysicalDevice()->GetMsaaSamples()
+                              : VK_SAMPLE_COUNT_1_BIT;
+        return out;
+    }
+
+    RhiRenderPipeline::RhiRenderPipeline(RenderTargetFormats targets, std::filesystem::path shaderPath,
+                                         std::vector<Shader::VertexInput> vertexInputs,
+                                         std::vector<Shader::Define> defines, Depth depth,
+                                         const VkPrimitiveTopology topology, const VkPolygonMode polygonMode,
+                                         const VkCullModeFlags cullMode, const VkFrontFace frontFace,
+                                         const bool pushDescriptors,
+                                         std::vector<VkDescriptorSetLayout> additionalLayouts, const Blend blend,
+                                         std::vector<VkPipelineColorBlendAttachmentState> blendStates,
+                                         const uint32_t patchControlPoints) :
+        stage({0, 0}), shaderPath(std::move(shaderPath)), vertexInputs(std::move(vertexInputs)),
+        defines(std::move(defines)), mode(targets.color.size() == 1 ? Mode::Polygon : Mode::MRT), depth(depth),
+        topology(topology), polygonMode(polygonMode), cullMode(cullMode), frontFace(frontFace),
+        pushDescriptors(pushDescriptors), patchControlPoints(patchControlPoints), dynamicStates(DYNAMIC_STATES),
+        pipelineBindPoint(VK_PIPELINE_BIND_POINT_GRAPHICS), targets_(std::move(targets)), blend(blend),
+        customBlendStates(std::move(blendStates)), additionalLayouts(std::move(additionalLayouts))
+    {
+        device_ = *RenderSystem::Get()->GetLogicalDevice();
+        sort(this->vertexInputs.begin(), this->vertexInputs.end());
+        CreateShaderProgram();
+        CreateDescriptorLayout_UpdateAfterBind();
+        CreateDescriptorPool();
+        CreatePipelineLayout();
+        CreateAttributes();
+
+        if (this->mode == Mode::Polygon)
+            CreatePipelinePolygon();
+        else
+            CreatePipelineMrt();
+    }
+
     VkPipelineColorBlendAttachmentState RhiRenderPipeline::MakeBlendAttachmentState(Blend preset,
                                                                                     VkColorComponentFlags writeMask)
     {
@@ -164,6 +208,10 @@ namespace SF::Engine
             throw std::runtime_error("RenderPipeline::GetDepthStencil: this pipeline is offscreen and isn't tied to a "
                                      "RenderSystem stage; pass an explicit stage index, or query the offscreen render "
                                      "target's depth image directly instead.");
+        if (targets_ && !stage)
+            throw std::runtime_error("RenderPipeline::GetDepthStencil: this pipeline was built from "
+                                     "RenderTargetFormats and isn't tied to a stage; pass an explicit stage index or "
+                                     "use the frame graph resource.");
         return RenderSystem::Get()->GetRenderStage(stage ? *stage : this->stage.first)->GetDepthStencil();
     }
 
@@ -173,6 +221,10 @@ namespace SF::Engine
             throw std::runtime_error("RenderPipeline::GetImage: this pipeline is offscreen and isn't tied to a "
                                      "RenderSystem stage; pass an explicit stage index, or query the offscreen render "
                                      "target's image directly instead.");
+        if (targets_ && !stage)
+            throw std::runtime_error("RenderPipeline::GetImage: this pipeline was built from RenderTargetFormats and "
+                                     "isn't tied to a stage; pass an explicit stage index or use the frame graph "
+                                     "resource.");
         return RenderSystem::Get()
                 ->GetRenderStage(stage ? *stage : this->stage.first)
                 ->GetFramebuffer()
@@ -184,6 +236,9 @@ namespace SF::Engine
         if (isOffscreen_ && !stage)
             throw std::runtime_error("RenderPipeline::GetRenderArea: this pipeline is offscreen and isn't tied to a "
                                      "RenderSystem stage; pass an explicit stage index instead.");
+        if (targets_ && !stage)
+            throw std::runtime_error("RenderPipeline::GetRenderArea: this pipeline was built from RenderTargetFormats "
+                                     "and isn't tied to a stage; pass an explicit stage index instead.");
         return RenderSystem::Get()->GetRenderStage(stage ? *stage : this->stage.first)->GetRenderArea();
     }
 
@@ -287,10 +342,10 @@ namespace SF::Engine
         VkDescriptorPoolCreateInfo info = {};
         info.sType                      = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
         info.flags                      = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT |
-                     (pushDescriptors ? 0 : VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT);
-        info.maxSets       = 8192;
-        info.poolSizeCount = static_cast<uint32_t>(poolSizes.size());
-        info.pPoolSizes    = poolSizes.data();
+                                          (pushDescriptors ? 0 : VK_DESCRIPTOR_POOL_CREATE_UPDATE_AFTER_BIND_BIT);
+        info.maxSets                    = 8192;
+        info.poolSizeCount              = static_cast<uint32_t>(poolSizes.size());
+        info.pPoolSizes                 = poolSizes.data();
 
         RenderSystem::CheckVkResult(vkCreateDescriptorPool(*logicalDevice, &info, nullptr, &descriptorPool));
     }
@@ -311,7 +366,7 @@ namespace SF::Engine
         layoutBindings_.clear();
         for (const auto &b: descriptorBindings)
             layoutBindings_.insert(b.binding);
-        
+
         const std::vector<VkDescriptorBindingFlags> bindingFlags(descriptorBindings.size(),
                                                                  VK_DESCRIPTOR_BINDING_UPDATE_AFTER_BIND_BIT);
 
@@ -481,23 +536,46 @@ namespace SF::Engine
         const auto physicalDevice = RenderSystem::Get()->GetPhysicalDevice();
         const auto pipelineCache  = RenderSystem::Get()->GetPipelineCache();
 
-        // Offscreen pipelines always use 1x MSAA (they render into plain images).
-        // Scene pipelines query the actual render stage sample count.
-        VkRenderPass vkRenderPass;
-        uint32_t vkSubpass;
+        // Offscreen pipelines always use 1x MSAA and the caller's VkRenderPass (one-shot LUT bakes).
+        // Scene pipelines are dynamic-rendering pipelines: their attachment formats come from the
+        // stage/subpass they target (VkPipelineRenderingCreateInfo), no VkRenderPass involved.
+        VkRenderPass vkRenderPass = VK_NULL_HANDLE;
+        uint32_t vkSubpass        = 0;
+        // Both must outlive vkCreateGraphicsPipelines: renderingInfo points into colorFormats, so
+        // colorFormats can NOT live inside the else-block below (dangling pointer -> garbage formats).
+        std::vector<VkFormat> colorFormats;
+        VkPipelineRenderingCreateInfo renderingInfo = {};
         if (isOffscreen_)
         {
             multisampleState.rasterizationSamples = VK_SAMPLE_COUNT_1_BIT;
             vkRenderPass                          = offscreenRenderPass_;
             vkSubpass                             = offscreenSubpass_;
+        } else if (targets_)
+        {
+            // Stage-free: formats/samples come straight from the declaration.
+            multisampleState.rasterizationSamples = targets_->samples;
+            colorFormats                          = targets_->color;
+
+            renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+            renderingInfo.colorAttachmentCount    = static_cast<uint32_t>(colorFormats.size());
+            renderingInfo.pColorAttachmentFormats = colorFormats.data();
+            renderingInfo.depthAttachmentFormat   = targets_->depth;
+            renderingInfo.stencilAttachmentFormat = VK_FORMAT_UNDEFINED;
         } else
         {
             const auto renderStage                = RenderSystem::Get()->GetRenderStage(stage.first);
             multisampleState.rasterizationSamples = renderStage->IsMultisampled(stage.second)
                                                             ? physicalDevice->GetMsaaSamples()
                                                             : VK_SAMPLE_COUNT_1_BIT;
-            vkRenderPass                          = *renderStage->GetRenderpass();
-            vkSubpass                             = stage.second;
+
+            const auto formats = renderStage->GetSubpassFormats(stage.second);
+            colorFormats       = formats.color;
+
+            renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
+            renderingInfo.colorAttachmentCount    = static_cast<uint32_t>(colorFormats.size());
+            renderingInfo.pColorAttachmentFormats = colorFormats.data();
+            renderingInfo.depthAttachmentFormat   = formats.depth;
+            renderingInfo.stencilAttachmentFormat = VK_FORMAT_UNDEFINED; // stencil never attached
         }
 
         std::vector<VkVertexInputBindingDescription> bindingDescriptions;
@@ -528,6 +606,7 @@ namespace SF::Engine
 
         VkGraphicsPipelineCreateInfo pipelineCreateInfo = {};
         pipelineCreateInfo.sType                        = VK_STRUCTURE_TYPE_GRAPHICS_PIPELINE_CREATE_INFO;
+        pipelineCreateInfo.pNext                        = isOffscreen_ ? nullptr : &renderingInfo;
         pipelineCreateInfo.stageCount                   = static_cast<uint32_t>(stages.size());
         pipelineCreateInfo.pStages                      = stages.data();
         pipelineCreateInfo.pVertexInputState            = &vertexInputStateCreateInfo;
@@ -555,8 +634,10 @@ namespace SF::Engine
 
     void RhiRenderPipeline::CreatePipelineMrt()
     {
-        const auto renderStage     = RenderSystem::Get()->GetRenderStage(stage.first);
-        const auto attachmentCount = renderStage->GetAttachmentCount(stage.second);
+        // Stage-free pipelines know their colour attachment count from the declared formats.
+        const uint32_t attachmentCount =
+                targets_ ? static_cast<uint32_t>(targets_->color.size())
+                         : RenderSystem::Get()->GetRenderStage(stage.first)->GetAttachmentCount(stage.second);
 
         if (blend == Blend::Custom)
         {

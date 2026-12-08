@@ -1,7 +1,7 @@
 #pragma once
 
+#include <Core/Patterns.hpp>
 #include <Engine/Log/Log.hpp>
-#include <UtilityClasses/Patterns.hpp>
 #include <deque>
 #include <vector>
 #include "DescriptorSet.hpp"

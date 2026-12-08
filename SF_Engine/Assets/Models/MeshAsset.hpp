@@ -2,9 +2,12 @@
 
 #include <Assets/AssetPipeline.hpp>
 #include <Math/BasicMath.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
+#include <Math/Transform.hpp>
+#include <Rendering/Visuals/Material/Material.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <cstdint>
 #include <memory>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -21,37 +24,55 @@ namespace SF::Engine
     };
 
     // A model file imported through assimp. Static geometry only: skins and animations are ignored.
-    // Node transforms are baked into the vertices, and the model is split into one Mesh per assimp mesh
-    // (i.e. per material), because SceneObject renders one Mesh with one MeshMaterial.
+    //
+    // The file's node hierarchy is kept as-is (local TRS per node, nothing baked into the vertices), so a
+    // model is a tree of nodes that each optionally carry a Mesh. A node whose assimp mesh list has several
+    // entries (several materials) gets one child node per mesh. Meshes referenced by several nodes (assimp
+    // instancing) are uploaded once and shared.
+    //
+    // Every Mesh carries its imported MeshMaterial in `Mesh::defaultMaterial`.
     class MeshAsset : public AssetBase
     {
         SF_RTTI(MeshAsset, AssetBase)
     public:
-        struct Part
+        struct Node
         {
             std::string name;
-            std::shared_ptr<Mesh> mesh;
-            Vec4 baseColor              = {1.0f, 1.0f, 1.0f, 1.0f};
-            float metallic              = 0.0f;
-            float roughness             = 1.0f;
-            std::uint32_t vertexCount   = 0;
-            std::uint32_t triangleCount = 0;
+            int32_t parent = -1; // index into `nodes`, -1 = root. Parents always come before their children.
+
+            // Local transform relative to the parent node (settings.scale already applied to the translation).
+            Vec3 position{0.0f};
+            Rotation rotation;
+            Vec3 scale{1.0f};
+
+            std::shared_ptr<Mesh> mesh; // null for pure group nodes
         };
 
-        MeshAsset() { type = AssetType::Mesh; }
+        MeshAsset() = default;
 
         ModelImportSettings settings;
 
-        // Valid after EnsureLoaded().
-        std::vector<Part> parts;
-        Vec3 boundsMin{0.0f};
+        // Valid after EnsureLoaded(). nodes[0] is the root.
+        std::vector<Node> nodes;
+        Vec3 boundsMin{0.0f}; // model space (root node transform included)
         Vec3 boundsMax{0.0f};
         uint32_t animationCount   = 0; // present in the file, ignored
         uint32_t skinnedMeshCount = 0; // present in the file, ignored
         std::string loadError;
 
-        [[nodiscard]] bool IsLoaded() const { return !parts.empty(); }
-        void Unload() { parts.clear(); }
+        [[nodiscard]] bool IsLoaded() const { return !nodes.empty(); }
+        void Unload() { nodes.clear(); }
+
+        [[nodiscard]] const Node *GetNode(int32_t index) const
+        {
+            return index >= 0 && static_cast<size_t>(index) < nodes.size() ? &nodes[static_cast<size_t>(index)]
+                                                                           : nullptr;
+        }
+
+        // Counted per unique Mesh, so instanced meshes aren't counted once per node.
+        [[nodiscard]] uint32_t GetMeshCount() const;
+        [[nodiscard]] uint32_t GetVertexCount() const;
+        [[nodiscard]] uint32_t GetTriangleCount() const;
 
         bool EnsureLoaded() override;
         void Save() override { SaveMeta(); }

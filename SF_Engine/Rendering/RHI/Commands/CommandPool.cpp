@@ -4,18 +4,18 @@
 
 namespace SF::Engine
 {
-    CommandPool::CommandPool(const std::thread::id& threadId) : threadId(threadId)
+    CommandPool::CommandPool(const std::thread::id &threadId, const std::optional<uint32_t> family) :
+        threadId(threadId)
     {
         auto logicalDevice = RenderSystem::Get()->GetLogicalDevice();
-        auto GraphicsFamily = logicalDevice->GetGraphicsFamily();
+        queueFamily        = family.value_or(logicalDevice->GetGraphicsFamily());
 
         VkCommandPoolCreateInfo commandPoolCreateInfo = {};
-        commandPoolCreateInfo.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
+        commandPoolCreateInfo.sType                   = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         commandPoolCreateInfo.flags =
-            VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
-        commandPoolCreateInfo.queueFamilyIndex = GraphicsFamily;
-        RenderSystem::CheckVkResult(
-            vkCreateCommandPool(*logicalDevice, &commandPoolCreateInfo, nullptr, &commandPool));
+                VK_COMMAND_POOL_CREATE_TRANSIENT_BIT | VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
+        commandPoolCreateInfo.queueFamilyIndex = queueFamily;
+        RenderSystem::CheckVkResult(vkCreateCommandPool(*logicalDevice, &commandPoolCreateInfo, nullptr, &commandPool));
     }
 
     CommandPool::~CommandPool()
@@ -24,4 +24,4 @@ namespace SF::Engine
 
         vkDestroyCommandPool(*logicalDevice, commandPool, nullptr);
     }
-}
+} // namespace SF::Engine

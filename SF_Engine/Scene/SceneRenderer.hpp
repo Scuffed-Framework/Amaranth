@@ -1,18 +1,18 @@
 #pragma once
+#include <Rendering/FrameGraph/EngineRenderpassInitRegistry.hpp>
 #include <Rendering/FrameGraph/Stage.hpp>
-#include <Rendering/Lighting/Lighting.hpp>
-#include <Rendering/Mesh/Mesh.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/Renderer.hpp>
 #include <Rendering/Visuals/HiZ/HiZSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/ClusterCullSFERenderpass.hpp>
+#include <Rendering/Visuals/Lighting/GBufferPass.hpp>
+#include <Rendering/Visuals/Mesh/Mesh.hpp>
+#include <Rendering/Visuals/Mesh/MeshFactory.hpp>
 #include <Rendering/Visuals/ReflectionProbe/ReflectionProbeSFERenderpass.hpp>
 #include <Rendering/Visuals/SSR/SSRSFERenderpass.hpp>
 #include <Rendering/Visuals/Sky/AtmosphereController.hpp>
 #include <Rendering/Visuals/Sky/Clouds/CloudSFERenderpass.hpp>
 
-#include <Rendering/FrameGraph/EngineRenderpassInitRegistry.hpp>
-#include <Rendering/Mesh/MeshFactory.hpp>
-#include <Rendering/RHI/Renderpass/FullscreenPass.hpp>
 
 namespace SF::Engine
 {
