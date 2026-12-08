@@ -50,6 +50,7 @@ namespace SF::Engine
         std::chrono::system_clock::time_point lastWriteTime;
     };
 
+    // Todo: Loading from RSCs, path getters should check asset RSC manifests first before checking user's filesystem
     class File
     {
     public:

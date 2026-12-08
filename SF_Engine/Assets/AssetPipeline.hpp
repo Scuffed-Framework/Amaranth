@@ -11,7 +11,7 @@
 
 namespace SF::Engine
 {
-
+    // TODO: every asset should be a class (UE style)
     enum class AssetType // scoped enum avoids name collisions
     {
         Mesh,
@@ -168,10 +168,13 @@ namespace SF::Engine
 
     using AssetFactoryFn = std::function<std::shared_ptr<AssetBase>()>;
 
+    // Todo: Redo this shit
     class AssetController : public ModuleRegistrar<AssetController>
     {
         friend class ModuleRegistrar<AssetController>;
         REGISTER_MODULE(AssetController, Module::Stage::Normal);
+
+        void LoadResourceFiles();
 
     public:
         void Update() override {}

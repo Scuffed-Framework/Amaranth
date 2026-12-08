@@ -310,3 +310,19 @@ endif ()
 target_include_directories(SF_Engine PUBLIC
         $<BUILD_INTERFACE:${CMAKE_CURRENT_SOURCE_DIR}>
 )
+
+# --- RHI layering guard -------------------------------------------------------------------------------
+# The files directly under Rendering/RHI/ are the backend-neutral contract (Vulkan, D3D12, ...). They must not
+# include Vulkan/volk/VMA headers; backend code lives under Rendering/RHI/Vulkan/ (and later D3D12/).
+# Device.cpp is the factory and may reference backends, but only through the backend's own header.
+file(GLOB SF_RHI_NEUTRAL CONFIGURE_DEPENDS
+        "${CMAKE_CURRENT_SOURCE_DIR}/Rendering/RHI/*.hpp"
+        "${CMAKE_CURRENT_SOURCE_DIR}/Rendering/RHI/*.cpp")
+foreach (rhi_file ${SF_RHI_NEUTRAL})
+    file(STRINGS "${rhi_file}" rhi_vk_hits REGEX "#[ \t]*include[ \t]*[<\"](volk|vulkan/|vk_mem_alloc)")
+    if (rhi_vk_hits)
+        message(FATAL_ERROR "RHI layering violation: ${rhi_file} includes a Vulkan header (${rhi_vk_hits}). "
+                "Backend-neutral RHI files must not depend on a graphics API.")
+    endif ()
+endforeach ()
+

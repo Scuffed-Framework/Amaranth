@@ -43,6 +43,8 @@ namespace SF::Engine
         (void) AssetRegistrar<ImageAsset<Image2d>>{};
     }
 
+    void AssetController::LoadResourceFiles() {}
+
     bool AssetController::Initialize()
     {
         RegisterBuiltinFactories();
