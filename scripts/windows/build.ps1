@@ -16,7 +16,7 @@ $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 
 $buildStateFile = Join-Path $root "build\.build_state.json"
-$versionHeader = Join-Path $root "SF_Engine\Engine\Version.cpp"
+$versionHeader = Join-Path $root "AmaranthEngine\Engine\Version.cpp"
 
 $now = Get-Date
 $currentYear = $now.Year

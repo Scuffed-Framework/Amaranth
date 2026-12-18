@@ -16,7 +16,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 BUILD_STATE_FILE="$ROOT/build_number.txt"
-VERSION_HEADER="$ROOT/SF_Engine/Engine/Version.cpp"
+VERSION_HEADER="$ROOT/AmaranthEngine/Engine/Version.cpp"
 
 CURRENT_YEAR=$(date +%Y)
 CURRENT_MONTH_PADDED=$(date +%m)
