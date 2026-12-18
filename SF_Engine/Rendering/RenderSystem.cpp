@@ -44,7 +44,7 @@ namespace SF::Engine
                 .backend             = backend,
                 .enableGpuValidation = true,
                 .framesInFlight      = 3,
-                .applicationName     = Engine::Get()->GetApplicationName().c_str(),
+                .applicationName     = "Application", // Who cares if the app name here is the game name?
                 .pipelineCachePath   = pipelineCachePath.c_str(),
         };
     }
