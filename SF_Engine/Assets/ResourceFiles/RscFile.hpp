@@ -2,103 +2,128 @@
 
 #include "ResourceFileHeader.hpp"
 #include "RscCrypto.hpp"
-#include <LowLevel/FileSystem/File.hpp>
+#include "TbfFile.hpp"
 
-#include <cstdint>
-#include <functional>
-#include <span>
+#include <filesystem>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace SF::Engine
 {
-    //  RscPacker
+    //  ArpBuilder, the COMPILER stage (platform independent).
     //
-    //  Build/tool-side only, never links into the game runtime.
+    //    preprocessor : source -> .tbf                (see AssetBuild.hpp)
+    //    compiler     : .tbf  -> .rsc + master manifest   <- this class
+    //    postprocessor: seals the master manifest, produces executables (platform specific, see ArpPostProcessor)
     //
-    //  Pack pipeline per asset:
-    //    raw bytes
-    //      → RscByteShuffler::Shuffle()      (stride auto-selected, stored in entry)
-    //      → Compress()                      (LZ4 / ZSTD / None)
-    //      → RscCipher::Encrypt()            (ChaCha20-Poly1305, tag appended)
+    //  Assets are streamed in with AddAsset()/AddTbf(): each one is shuffled, compressed and encrypted straight
+    //  into the open segment. A segment closes at targetSegmentSize, a package at targetPackageSize (512 MiB by
+    //  default), the next package is started automatically (AF.rsc, GL.rsc, MR.rsc, SZ.rsc, AF2.rsc, ...).
     //
-    //  Archive signature written last:
-    //    BLAKE2b-128( header[0..47] || entry_table ) → header.archiveSignature
-    //
-    //  Typical usage:
-    //
-    //    RscKeyDeriver::BuildInfo info { timestamp, engineVer, platformSalt };
-    //
-    //    RscPacker packer(info);
-    //    packer.AddFile("textures/albedo.ktx2", RscAssetType::Texture, RscCompression::ZSTD);
-    //    packer.AddFile("meshes/cube.mesh",     RscAssetType::Mesh,    RscCompression::LZ4);
-    //    packer.Pack("assets/game.rsc");
-    class RscPacker
+    //      ArpBuilder::Options opt;
+    //      opt.buildInfo = {timestamp, engineVersion, platformSalt};
+    //      opt.outputDir = "build/rsc";
+    //      ArpBuilder b(opt);
+    //      for (auto &tbf: tbfFiles) b.AddTbf(tbf);
+    //      ArpBuilder::Result r;
+    //      b.Finish(r);                 // r.masterManifest -> ArpPostProcessor::SealMasterManifest
+    class ArpBuilder
     {
     public:
-        using ProgressFn = std::function<void(std::string_view name, size_t current, size_t total)>;
-
-        explicit RscPacker(const RscKeyDeriver::BuildInfo &buildInfo);
-
-        // Read a loose file from disk and stage it under assetName
-        bool AddFile(const std::string &assetName,
-                     const std::string &sourcePath,
-                     RscAssetType type = RscAssetType::Unknown,
-                     RscCompression compression = RscCompression::LZ4,
-                     uint8_t shuffleStride = RscByteShuffler::AUTO_STRIDE);
-
-        // Stage raw bytes already in memory (e.g. generated SPIR-V)
-        bool AddRawBytes(const std::string &assetName,
-                         std::span<const uint8_t> data,
-                         RscAssetType type = RscAssetType::Unknown,
-                         RscCompression compression = RscCompression::None,
-                         uint8_t shuffleStride = RscByteShuffler::AUTO_STRIDE);
-
-        bool Remove(const std::string &assetName);
-        void Clear();
-        size_t StagedCount() const { return m_staged.size(); }
-
-        bool Pack(const std::string &outputPath, ProgressFn progress = nullptr) const;
-
-        // Merge existing .rsc + current staged assets → new .rsc
-        bool Merge(const std::string &existingRsc, const std::string &outputPath) const;
-
-        static uint64_t HashName(std::string_view name);
-
-    private:
-        struct StagedEntry
+        struct Options
         {
-            std::string assetName;
-            std::vector<uint8_t> rawData;
-            RscAssetType type;
-            RscCompression compression;
-            uint8_t shuffleStride;
+            RscBuildConfig config;
+            RscKeyDeriver::BuildInfo buildInfo{};
+            std::filesystem::path outputDir;
+            RscSigner::SecretKey signingKey{}; // required when config.signatures
+            bool hasSigningKey = false;
         };
 
-        // Returns shuffled + compressed + encrypted blob, and fills outEntry fields
-        bool ProcessEntry(const StagedEntry &staged,
-                          uint64_t entryIndex,
-                          const std::array<uint8_t, 32> &key,
-                          ResourceEntryDescriptor &outEntry,
-                          std::vector<uint8_t> &outBlob) const;
+        struct AssetLocation
+        {
+            uint32_t packageIndex = 0;
+            uint32_t segmentId    = 0;
+            uint32_t recordIndex  = 0;
+        };
 
-        static std::vector<uint8_t> Compress(std::span<const uint8_t> src,
-                                             RscCompression codec);
+        struct PackageResult
+        {
+            UUID packageId;
+            std::string fileName;
+            uint64_t size         = 0;
+            uint32_t segmentCount = 0;
+        };
 
-        RscKeyDeriver::BuildInfo m_buildInfo;
-        std::vector<StagedEntry> m_staged;
+        struct Result
+        {
+            std::vector<PackageResult> packages;
+            std::unordered_map<UUID, AssetLocation, UUIDHash> locations;
+            std::vector<uint8_t> masterManifest; // plaintext StdEBML; seal it with ArpPostProcessor
+            std::vector<std::string> warnings;   // e.g. dependencies that are not part of this build
+        };
+
+        explicit ArpBuilder(Options options);
+        ~ArpBuilder();
+        ArpBuilder(const ArpBuilder &)            = delete;
+        ArpBuilder &operator=(const ArpBuilder &) = delete;
+
+        bool AddAsset(const TbfAsset &asset);
+        bool AddTbf(const std::filesystem::path &tbfPath);
+        bool Finish(Result &out);
+
+        [[nodiscard]] const std::string &LastError() const { return m_error; }
+
+        static uint64_t BuildIdFor(const RscKeyDeriver::BuildInfo &info);
+        static std::string PackageFileName(size_t packageIndex);
+
+    private:
+        struct PendingSegment
+        {
+            uint32_t id    = 0;
+            uint32_t keyId = 0;
+            std::array<uint8_t, 32> key{};
+            std::vector<uint8_t> keyRecord; // wrapped key, empty when segment keys are off
+            std::vector<uint8_t> data;
+            std::vector<ArpRecord> records;
+            uint64_t keyOffset  = 0; // assigned when the package is laid out
+            uint64_t dataOffset = 0;
+        };
+
+        struct MasterRow
+        {
+            UUID id;
+            AssetLocation loc;
+            uint64_t nameHash = 0;
+            std::string type;
+            std::vector<UUID> deps;
+        };
+
+        bool Fail(std::string msg);
+        void BeginPackageIfNeeded();
+        void BeginSegment();
+        bool CloseSegment();
+        bool FlushPackage();
+        [[nodiscard]] std::vector<uint8_t> BuildManifest(const std::vector<size_t> &manifestOrder) const;
+
+        Options m_opt;
+        std::array<uint8_t, 32> m_masterKey{};
+        std::string m_error;
+
+        // current package
+        bool m_packageOpen = false;
+        UUID m_packageId;
+        uint32_t m_packageIndex = 0;
+        std::vector<PendingSegment> m_segments; // closed segments of the open package
+        uint64_t m_packageBytes = 0;
+        std::unordered_set<uint32_t> m_usedSegmentIds;
+        bool m_segmentOpen = false;
+        PendingSegment m_cur;
+
+        // build-wide
+        std::vector<ArpBuilder::PackageResult> m_packages;
+        std::vector<MasterRow> m_rows;
+        std::unordered_set<UUID, UUIDHash> m_seen;
     };
-
-    // Pack an entire directory tree into one .rsc
-    bool PackDirectory(const std::string &sourceDir,
-                       const std::string &outputRsc,
-                       const RscKeyDeriver::BuildInfo &buildInfo,
-                       RscCompression defaultCompression = RscCompression::LZ4,
-                       std::function<RscAssetType(std::string_view ext)> fileTyper = nullptr);
-
-    // Extract all assets to a directory (requires the matching BuildInfo to decrypt)
-    bool UnpackRsc(const std::string &rscPath,
-                   const std::string &outputDir,
-                   const RscKeyDeriver::BuildInfo &buildInfo);
-
 } // namespace SF::Engine
