@@ -78,6 +78,6 @@ cmake --build "$BUILD_DIR" --config "$BUILD_TYPE"
 
 rm -rf "$BUILD_DIR/Shaders"
 mkdir -p "$BUILD_DIR/Shaders"
-cp -r "$ROOT/SF_Engine/Shaders/." "$BUILD_DIR/Shaders/"
+cp -r "$ROOT/AmaranthEngine/Shaders/." "$BUILD_DIR/Shaders/"
 
 echo "==> Build succeeded"

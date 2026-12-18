@@ -1,0 +1,451 @@
+#include "BitmapSvg.hpp"
+
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <format>
+#include <fstream>
+#include <iterator>
+#include <ostream>
+#include <stdexcept>
+#include <string_view>
+
+#include <plutosvg.h>
+
+namespace Amaranth
+{
+    SvgColor SvgColor::None()
+    {
+        SvgColor c;
+        c.m_Value = "none";
+        return c;
+    }
+
+    SvgColor SvgColor::Named(std::string name)
+    {
+        SvgColor c;
+        c.m_Value = std::move(name);
+        return c;
+    }
+
+    SvgColor SvgColor::Rgb(uint8_t r, uint8_t g, uint8_t b)
+    {
+        SvgColor c;
+        c.m_Value = std::format("#{:02x}{:02x}{:02x}", r, g, b);
+        return c;
+    }
+
+    SvgColor SvgColor::Rgba(uint8_t r, uint8_t g, uint8_t b, float a)
+    {
+        SvgColor c;
+        c.m_Value = std::format("rgba({}, {}, {}, {})", r, g, b, a);
+        return c;
+    }
+
+    void SvgStyle::WriteAttributes(std::ostream &os) const
+    {
+        if (fill)
+            os << std::format(R"( fill="{}")", fill->ToString());
+        if (stroke)
+            os << std::format(R"( stroke="{}")", stroke->ToString());
+        if (strokeWidth)
+            os << std::format(R"( stroke-width="{}")", *strokeWidth);
+        if (opacity)
+            os << std::format(R"( opacity="{}")", *opacity);
+        if (fillOpacity)
+            os << std::format(R"( fill-opacity="{}")", *fillOpacity);
+        if (strokeOpacity)
+            os << std::format(R"( stroke-opacity="{}")", *strokeOpacity);
+        if (!strokeLinecap.empty())
+            os << std::format(R"( stroke-linecap="{}")", strokeLinecap);
+        if (!strokeLinejoin.empty())
+            os << std::format(R"( stroke-linejoin="{}")", strokeLinejoin);
+        if (!transform.empty())
+            os << std::format(R"( transform="{}")", transform);
+        if (!id.empty())
+            os << std::format(R"( id="{}")", id);
+        if (!cssClass.empty())
+            os << std::format(R"( class="{}")", cssClass);
+    }
+
+    namespace
+    {
+
+        void WriteElement(std::ostream &os, const SvgElement &element); // fwd (groups recurse)
+
+        void WriteShape(std::ostream &os, const SvgRect &rect)
+        {
+            os << std::format(R"(<rect x="{}" y="{}" width="{}" height="{}")", rect.position.x, rect.position.y,
+                              rect.size.x, rect.size.y);
+            if (rect.rx != 0.0f)
+                os << std::format(R"( rx="{}")", rect.rx);
+            if (rect.ry != 0.0f)
+                os << std::format(R"( ry="{}")", rect.ry);
+            rect.style.WriteAttributes(os);
+            os << "/>\n";
+        }
+
+        void WriteShape(std::ostream &os, const SvgCircle &circle)
+        {
+            os << std::format(R"(<circle cx="{}" cy="{}" r="{}")", circle.center.x, circle.center.y, circle.radius);
+            circle.style.WriteAttributes(os);
+            os << "/>\n";
+        }
+
+        void WriteShape(std::ostream &os, const SvgEllipse &ellipse)
+        {
+            os << std::format(R"(<ellipse cx="{}" cy="{}" rx="{}" ry="{}")", ellipse.center.x, ellipse.center.y,
+                              ellipse.radius.x, ellipse.radius.y);
+            ellipse.style.WriteAttributes(os);
+            os << "/>\n";
+        }
+
+        void WriteShape(std::ostream &os, const SvgLine &line)
+        {
+            os << std::format(R"(<line x1="{}" y1="{}" x2="{}" y2="{}")", line.start.x, line.start.y, line.end.x,
+                              line.end.y);
+            line.style.WriteAttributes(os);
+            os << "/>\n";
+        }
+
+        void WriteEscaped(std::ostream &os, const std::string &text)
+        {
+            for (const char c: text)
+            {
+                switch (c)
+                {
+                    case '&':
+                        os << "&amp;";
+                        break;
+                    case '<':
+                        os << "&lt;";
+                        break;
+                    case '>':
+                        os << "&gt;";
+                        break;
+                    case '"':
+                        os << "&quot;";
+                        break;
+                    default:
+                        os << c;
+                        break;
+                }
+            }
+        }
+
+        void WritePoints(std::ostream &os, const std::vector<Vec2> &points)
+        {
+            os << R"( points=")";
+            for (size_t i = 0; i < points.size(); ++i)
+            {
+                if (i != 0)
+                    os << ' ';
+                os << std::format("{},{}", points[i].x, points[i].y);
+            }
+            os << '"';
+        }
+
+        void WriteShape(std::ostream &os, const SvgPolyline &polyline)
+        {
+            os << "<polyline";
+            WritePoints(os, polyline.points);
+            polyline.style.WriteAttributes(os);
+            os << "/>\n";
+        }
+
+        void WriteShape(std::ostream &os, const SvgPolygon &polygon)
+        {
+            os << "<polygon";
+            WritePoints(os, polygon.points);
+            polygon.style.WriteAttributes(os);
+            os << "/>\n";
+        }
+
+        void WriteShape(std::ostream &os, const SvgPath &path)
+        {
+            os << std::format(R"(<path d="{}")", path.data);
+            path.style.WriteAttributes(os);
+            os << "/>\n";
+        }
+
+        void WriteShape(std::ostream &os, const SvgText &text)
+        {
+            os << std::format(R"(<text x="{}" y="{}" font-size="{}" font-family="{}")", text.position.x,
+                              text.position.y, text.fontSize, text.fontFamily);
+            text.style.WriteAttributes(os);
+            os << '>' << text.content << "</text>\n";
+        }
+
+        void WriteShape(std::ostream &os, const std::unique_ptr<SvgGroup> &group)
+        {
+            os << "<g";
+            group->style.WriteAttributes(os);
+            os << ">\n";
+            for (const SvgElement &child: group->elements)
+                WriteElement(os, child);
+            os << "</g>\n";
+        }
+
+        void WriteElement(std::ostream &os, const SvgElement &element)
+        {
+            std::visit([&os](const auto &shape) { WriteShape(os, shape); }, element);
+        }
+
+        // ------------------------------------------------------------------
+        // BitmapSvg::Write helpers (BMP-in-base64 wrapper)
+        // ------------------------------------------------------------------
+
+        std::string Base64Encode(const uint8_t *data, size_t len)
+        {
+            static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            std::string out;
+            out.reserve(((len + 2) / 3) * 4);
+            size_t i = 0;
+            while (i + 3 <= len)
+            {
+                uint32_t n = (data[i] << 16) | (data[i + 1] << 8) | data[i + 2];
+                out += table[(n >> 18) & 0x3f];
+                out += table[(n >> 12) & 0x3f];
+                out += table[(n >> 6) & 0x3f];
+                out += table[n & 0x3f];
+                i += 3;
+            }
+            size_t rem = len - i;
+            if (rem == 1)
+            {
+                uint32_t n = data[i] << 16;
+                out += table[(n >> 18) & 0x3f];
+                out += table[(n >> 12) & 0x3f];
+                out += "==";
+            } else if (rem == 2)
+            {
+                uint32_t n = (data[i] << 16) | (data[i + 1] << 8);
+                out += table[(n >> 18) & 0x3f];
+                out += table[(n >> 12) & 0x3f];
+                out += table[(n >> 6) & 0x3f];
+                out += '=';
+            }
+            return out;
+        }
+
+        // Minimal uncompressed 32bpp top-down BMP encoder.
+        std::vector<uint8_t> EncodeBmp(const uint8_t *rgba, int width, int height)
+        {
+            constexpr uint32_t headerSize = 14 + 40;
+            const uint32_t imageSize      = static_cast<uint32_t>(width) * height * 4;
+            std::vector<uint8_t> out(headerSize + imageSize);
+            auto put16 = [&](size_t off, uint16_t v) { memcpy(out.data() + off, &v, 2); };
+            auto put32 = [&](size_t off, uint32_t v) { memcpy(out.data() + off, &v, 4); };
+
+            out[0] = 'B';
+            out[1] = 'M';
+            put32(2, headerSize + imageSize);
+            put32(6, 0);
+            put32(10, headerSize);
+            put32(14, 40);
+            put32(18, static_cast<uint32_t>(width));
+            put32(22, static_cast<uint32_t>(-height));
+            put16(26, 1);
+            put16(28, 32);
+            put32(30, 0);
+            put32(34, imageSize);
+            put32(38, 2835);
+            put32(42, 2835);
+            put32(46, 0);
+            put32(50, 0);
+
+            uint8_t *dst = out.data() + headerSize;
+            for (int p = 0; p < width * height; ++p)
+            {
+                dst[p * 4 + 0] = rgba[p * 4 + 2];
+                dst[p * 4 + 1] = rgba[p * 4 + 1];
+                dst[p * 4 + 2] = rgba[p * 4 + 0];
+                dst[p * 4 + 3] = rgba[p * 4 + 3];
+            }
+            return out;
+        }
+
+        // ------------------------------------------------------------------
+        // plutosvg RAII
+        // ------------------------------------------------------------------
+
+        struct SvgDocDeleter
+        {
+            void operator()(plutosvg_document_t *doc) const { plutosvg_document_destroy(doc); }
+        };
+        struct SurfaceDeleter
+        {
+            void operator()(plutovg_surface_t *surface) const { plutovg_surface_destroy(surface); }
+        };
+        using SvgDocPtr  = std::unique_ptr<plutosvg_document_t, SvgDocDeleter>;
+        using SurfacePtr = std::unique_ptr<plutovg_surface_t, SurfaceDeleter>;
+    } // namespace
+
+    void SvgDocument::Write(std::ostream &os) const
+    {
+        os.imbue(std::locale::classic()); // '.' decimal separator regardless of the global locale
+
+        os << "<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"" << width << "\" height=\"" << height << '"';
+        if (viewBox)
+        {
+            const auto &vb = *viewBox;
+            os << " viewBox=\"" << vb[0] << ' ' << vb[1] << ' ' << vb[2] << ' ' << vb[3] << '"';
+        }
+        os << ">\n";
+
+        if (!title.empty())
+        {
+            os << "<title>";
+            WriteEscaped(os, title);
+            os << "</title>\n";
+        }
+
+        for (const SvgElement &element: elements)
+            WriteElement(os, element);
+
+        os << "</svg>\n";
+    }
+
+    void SvgDocument::Write(const File &filename) const
+    {
+        std::ofstream file(filename.GetFullPath());
+        if (!file)
+            throw std::runtime_error("Failed to open " + filename.GetName());
+        Write(file);
+    }
+
+    std::string SvgDocument::ToString() const
+    {
+        std::ostringstream stream;
+        Write(stream);
+        return stream.str();
+    }
+
+
+    namespace
+    {
+        // Shared by Load() and LoadFromMemory(). `xml` must outlive the plutosvg document (it is not copied).
+        void RasterizeSvg(Bitmap &bitmap, std::string_view xml, Ui32Vec2 size, const std::string &what)
+        {
+            SvgDocPtr doc(plutosvg_document_load_from_data(xml.data(), static_cast<int>(xml.size()), -1.0f, -1.0f,
+                                                           nullptr, nullptr));
+            if (!doc)
+                throw std::runtime_error("BitmapSvg: not a valid SVG: " + what);
+
+            float docWidth  = plutosvg_document_get_width(doc.get());
+            float docHeight = plutosvg_document_get_height(doc.get());
+            if (docWidth <= 0.0f)
+                docWidth = 256.0f;
+            if (docHeight <= 0.0f)
+                docHeight = 256.0f;
+
+            int pixelW, pixelH;
+            if (size.x > 0 && size.y > 0)
+            {
+                pixelW = static_cast<int>(size.x);
+                pixelH = static_cast<int>(size.y);
+            } else if (size.x > 0)
+            {
+                pixelW = static_cast<int>(size.x);
+                pixelH = std::max(1, static_cast<int>(std::round(size.x * docHeight / docWidth)));
+            } else if (size.y > 0)
+            {
+                pixelH = static_cast<int>(size.y);
+                pixelW = std::max(1, static_cast<int>(std::round(size.y * docWidth / docHeight)));
+            } else
+            {
+                pixelW = std::max(1, static_cast<int>(std::round(docWidth)));
+                pixelH = std::max(1, static_cast<int>(std::round(docHeight)));
+            }
+
+            SurfacePtr surface(
+                    plutosvg_document_render_to_surface(doc.get(), nullptr, pixelW, pixelH, nullptr, nullptr, nullptr));
+            if (!surface)
+                throw std::runtime_error("BitmapSvg: failed to render " + what);
+
+            // plutovg surfaces are premultiplied ARGB32 (BGRA bytes on little-endian);
+            // Bitmap wants straight-alpha RGBA8.
+            const size_t byteCount = static_cast<size_t>(pixelW) * static_cast<size_t>(pixelH) * 4u;
+            auto pixelData         = std::make_unique<uint8_t[]>(byteCount);
+            plutovg_convert_argb_to_rgba(pixelData.get(), plutovg_surface_get_data(surface.get()), pixelW, pixelH,
+                                         plutovg_surface_get_stride(surface.get()));
+
+            bitmap.SetSize(Ui32Vec3{static_cast<uint32_t>(pixelW), static_cast<uint32_t>(pixelH), 1});
+            bitmap.SetFormat(RHI::ImageFormat::RGBA8Unorm);
+            bitmap.SetData(std::move(pixelData));
+        }
+    } // namespace
+
+    bool BitmapSvg::Load(Bitmap &bitmap, const File &filename)
+    {
+        std::ifstream file(filename.GetFullPath(), std::ios::binary);
+        if (!file)
+            throw std::runtime_error("BitmapSvg::Load: failed to open " + filename.GetName());
+        // Must outlive `doc`: plutosvg references this buffer without copying it.
+        const std::string xml((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+
+        RasterizeSvg(bitmap, xml, {0, 0}, filename.GetName());
+        bitmap.SetFilename(filename);
+        return true;
+    }
+
+    void BitmapSvg::LoadFromMemory(Bitmap &bitmap, std::string_view svg, Ui32Vec2 size)
+    {
+        RasterizeSvg(bitmap, svg, {size.x, size.y}, "<memory>");
+    }
+
+    void BitmapSvg::Write(const Bitmap &bitmap, const File &filename)
+    {
+        const Ui32Vec2 &size = bitmap.GetSize();
+        uint32_t w = size.x, h = size.y;
+        uint32_t bpp       = bitmap.GetBytesPerPixel();
+        const uint8_t *src = bitmap.GetData().get();
+        if (!src || w == 0 || h == 0)
+            throw std::runtime_error("BitmapSvg::Write: bitmap has no pixel data");
+
+        // Normalize to RGBA8; EncodeBmp only understands that layout.
+        std::vector<uint8_t> rgba(static_cast<size_t>(w) * h * 4);
+        for (uint32_t p = 0; p < w * h; ++p)
+        {
+            const uint8_t *s = src + p * bpp;
+            uint8_t *d       = rgba.data() + p * 4;
+            switch (bpp)
+            {
+                case 4:
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                    d[3] = s[3];
+                    break;
+                case 3:
+                    d[0] = s[0];
+                    d[1] = s[1];
+                    d[2] = s[2];
+                    d[3] = 255;
+                    break;
+                case 1:
+                    d[0] = d[1] = d[2] = s[0];
+                    d[3]               = 255;
+                    break;
+                default:
+                    throw std::runtime_error("BitmapSvg::Write: unsupported bytes-per-pixel " + std::to_string(bpp));
+            }
+        }
+
+        std::vector<uint8_t> bmp = EncodeBmp(rgba.data(), static_cast<int>(w), static_cast<int>(h));
+        std::string b64          = Base64Encode(bmp.data(), bmp.size());
+
+        std::ofstream file(filename.GetFullPath(), std::ios::out | std::ios::trunc);
+        if (!file)
+            throw std::runtime_error("BitmapSvg::Write: failed to open " + filename.GetName());
+
+        file << R"(<?xml version="1.0" encoding="UTF-8"?>)" << '\n';
+        file << std::format(
+                        R"(<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" width="{}" height="{}" viewBox="0 0 {} {}">)",
+                        w, h, w, h)
+             << '\n';
+        file << std::format(R"(<image width="{}" height="{}" xlink:href="data:image/bmp;base64,{}"/>)", w, h, b64)
+             << '\n';
+        file << "</svg>\n";
+    }
+} // namespace Amaranth

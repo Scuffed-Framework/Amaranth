@@ -1,0 +1,23 @@
+#pragma once
+
+#include <Core/ConstructorManagement.hpp>
+#include <Core/TypeInformation.hpp>
+
+namespace Amaranth
+{
+    class System : NoCopy
+    {
+    public:
+        virtual ~System() = default;
+
+        virtual void Update() = 0;
+
+        bool IsEnabled() const { return enabled; }
+        void SetEnabled(bool enable) { this->enabled = enable; }
+
+    private:
+        bool enabled = true;
+    };
+
+    template class TypeInformation<System>;
+} // namespace Amaranth

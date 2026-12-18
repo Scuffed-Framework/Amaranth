@@ -1,0 +1,32 @@
+#pragma once
+
+#include <iterator>
+#include <tuple>
+
+namespace Amaranth
+{
+    template<typename T, typename Iter = decltype(std::begin(std::declval<T>())),
+             typename = decltype(std::end(std::declval<T>()))>
+    constexpr auto Enumerate(T &&iterable)
+    {
+        struct iterator
+        {
+            std::size_t i;
+            Iter iter;
+            bool operator!=(const iterator &rhs) const { return iter != rhs.iter; }
+            void operator++()
+            {
+                ++i;
+                ++iter;
+            }
+            auto operator*() const { return std::tie(i, *iter); }
+        };
+        struct iterable_wrapper
+        {
+            T iterable;
+            auto begin() { return iterator{0, std::begin(iterable)}; }
+            auto end() { return iterator{0, std::end(iterable)}; }
+        };
+        return iterable_wrapper{std::forward<T>(iterable)};
+    }
+} // namespace Amaranth

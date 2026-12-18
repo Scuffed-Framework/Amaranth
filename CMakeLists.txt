@@ -110,12 +110,12 @@ list(APPEND CMAKE_PREFIX_PATH "${CMAKE_SOURCE_DIR}/build/${CMAKE_BUILD_TYPE}/gen
 set(CMAKE_PREFIX_PATH ${CMAKE_PREFIX_PATH} CACHE STRING "" FORCE)
 
 add_subdirectory(
-        "${CMAKE_SOURCE_DIR}/SF_Engine"                    # SF_Engine source folder
-        "${BASE_OUTPUT_DIR}/SF_Engine_Build"               # SF_Engine build folder (outside source!)
+        "${CMAKE_SOURCE_DIR}/AmaranthEngine"                    # AmaranthEngine source folder
+        "${BASE_OUTPUT_DIR}/AmaranthEngine_Build"               # AmaranthEngine build folder (outside source!)
 )
 
 add_subdirectory(
-        "${CMAKE_SOURCE_DIR}/SF_Editor"
-        "${BASE_OUTPUT_DIR}/SF_Editor_Build"
+        "${CMAKE_SOURCE_DIR}/AmaranthEditor"
+        "${BASE_OUTPUT_DIR}/AmaranthEditor_Build"
 )
 # Version moved to ./scripts/build
