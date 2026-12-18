@@ -1,8 +1,6 @@
 #pragma once
-#include <Rendering/FrameGraph/EngineRenderpassInitRegistry.hpp>
-#include <Rendering/FrameGraph/Stage.hpp>
-#include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/Renderer.hpp>
+#include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/Visuals/HiZ/HiZSFERenderpass.hpp>
 #include <Rendering/Visuals/Lighting/ClusterCullSFERenderpass.hpp>
 #include <Rendering/Visuals/Lighting/GBufferPass.hpp>
@@ -12,7 +10,6 @@
 #include <Rendering/Visuals/SSR/SSRSFERenderpass.hpp>
 #include <Rendering/Visuals/Sky/AtmosphereController.hpp>
 #include <Rendering/Visuals/Sky/Clouds/CloudSFERenderpass.hpp>
-
 
 namespace SF::Engine
 {
@@ -32,44 +29,35 @@ namespace SF::Engine
         }();
     };
 
+    /**
+     * @brief The scene's frame: declares the passes of a deferred frame in the renderer's frame graph, and
+     * RenderScene() feeds them each frame.
+     *
+     * Declaration order (the graph orders passes that touch the same image by it):
+     *
+     *   ClusterCull                              compute, light culling
+     *   GBuffer                                  creates gbuf_{depth,albedo,normal,pbr}
+     *   DeferredLight                            creates hdr
+     *   Atmosphere/AtmosphereComposite/Clouds/CloudBlit   per planet, onto hdr
+     *   HiZ -> ReflectionProbe -> SSR -> SSRComposite     reflections, onto hdr
+     *   HdrCopy                                  hdr -> hdr_copy (transparents refract the opaque scene)
+     *   ForwardTransparent                       onto hdr
+     *   (init-registry hooks)                    may add passes that draw onto hdr
+     *   Composite                                hdr -> backbuffer
+     *   ImGui                                    over the backbuffer
+     *
+     * The atmosphere LUTs live outside the graph (AtmoLUTs) and are imported as "skyview_lut", "aerial_color",
+     * "aerial_trans" and "aerial_range".
+     */
     class SceneRenderer : public Renderer
     {
     public:
-        explicit SceneRenderer(const SceneRendererConfig &cfg = {}) : config_(cfg)
-        {
-            // todo: replace this shit with a render graph
-            AddRenderStage(std::make_unique<RhiRenderStage>(
-                    std::vector{
-                            RhiAttachment{0, "gbuf_depth", RhiAttachment::Type::Depth},
-                            RhiAttachment{1, "gbuf_albedo", RhiAttachment::Type::Image, false,
-                                          VK_FORMAT_R8G8B8A8_UNORM},
-                            RhiAttachment{2, "gbuf_normal", RhiAttachment::Type::Image, false, VK_FORMAT_R16G16_SNORM},
-                            RhiAttachment{3, "gbuf_pbr", RhiAttachment::Type::Image, false, VK_FORMAT_R8G8B8A8_UNORM},
-                    },
-                    std::vector{
-                            RhiSubpassType{0, {0, 1, 2, 3}},
-                    }));
+        explicit SceneRenderer(const SceneRendererConfig &cfg = {}) : config_(cfg) {}
 
-            AddRenderStage(std::make_unique<RhiRenderStage>(
-                    std::vector{
-                            RhiAttachment{0, "hdr", RhiAttachment::Type::Image, false, VK_FORMAT_R16G16B16A16_SFLOAT,
-                                          Color{0.0f, 0.0f, 0.0f, 1.0f}},
-                    },
-                    std::vector{
-                            RhiSubpassType{0, {0}}, // deferred lighting (+ atmosphere/clouds) → hdr
-                            RhiSubpassType{1, {0}}, // SSR composite (additive blend) → hdr
-                            RhiSubpassType{2, {0}}, // forward transparent → hdr
-                    }));
+        // Passes hold references into lightManager_, so they go first.
+        ~SceneRenderer() override { ClearPasses(); }
 
-            AddRenderStage(std::make_unique<RhiRenderStage>(
-                    std::vector{
-                            RhiAttachment{0, "swapchain", RhiAttachment::Type::Swapchain},
-                    },
-                    std::vector{
-                            RhiSubpassType{0, {0}},
-                    }));
-        }
-
+        /// Declares the frame. Runs once, from RenderSystem, after the backbuffer format and view extent are known.
         void Start() override;
 
         void Update() override {} // Heavy per-frame work is driven by RenderScene()
@@ -78,7 +66,12 @@ namespace SF::Engine
         // mesh submission, atmosphere/cloud frame data. Replaces Scene::Render().
         void RenderScene(Scene *scene);
 
-        Image2d *GetHdrColorTarget();
+        /// The lit scene colour ("hdr", before the composite). Empty before Start().
+        /// Transient: it only holds the frame while the graph executes, so use it from a graph pass.
+        [[nodiscard]] GraphImage GetHdrImage() const;
+
+        /// The opaque depth ("gbuf_depth"). Same caveat as GetHdrImage().
+        [[nodiscard]] GraphImage GetDepthImage() const;
 
         // Accessors
         LightManager *GetLightManager() const { return lightManager_.get(); }
@@ -94,11 +87,16 @@ namespace SF::Engine
         AtmosphereData earthData{.params = config_.atmosphereParams, .ubo = {}};
 
         std::unique_ptr<LightManager> lightManager_;
+
+        // Owned by the Renderer (AddPass); raw pointers because RenderScene feeds them every frame.
+        // TODO: let's not do this, please and thank you
         GBufferPass *gbuffer_                  = nullptr;
         SSRSFERenderpass *ssr_                 = nullptr;
         HiZSFERenderpass *hiz_                 = nullptr;
         ReflectionProbeSFERenderpass *probe_   = nullptr;
         ClusterCullSFERenderpass *clusterCull_ = nullptr;
+
+        ResourceHandle hdr_ = kInvalidResource;
 
         bool uiCallbackSet_   = false;
         uint32_t lastScreenH_ = 600, lastScreenW_ = 800;

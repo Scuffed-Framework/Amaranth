@@ -1,8 +1,10 @@
 #include <Rendering/Visuals/Material/Color/Color.hpp>
 #include "WindowManager.hpp"
 
+#include <Assets/Bitmaps/Bitmap.hpp>
 #include <SDL3/SDL.h>
 #include <SDL3/SDL_vulkan.h>
+
 #if _PLATFORM_WINDOWS
     #pragma comment(lib, "dwmapi.lib")
     #include <dwmapi.h>
@@ -419,15 +421,15 @@ namespace SF::Engine
 
         int width = 0, height = 0;
         SDL_GetWindowSize(window, &width, &height);
-        size = UVec2(width, height);
+        size = Ui32Vec2(width, height);
 
         int fbWidth = 0, fbHeight = 0;
         SDL_GetWindowSizeInPixels(window, &fbWidth, &fbHeight);
-        framebufferSize = UVec2(fbWidth, fbHeight);
+        framebufferSize = Ui32Vec2(fbWidth, fbHeight);
 
         int xpos = 0, ypos = 0;
         SDL_GetWindowPosition(window, &xpos, &ypos);
-        position = UVec2(xpos, ypos);
+        position = Ui32Vec2(xpos, ypos);
 
         // Window attributes that can change later.
         SDL_SetWindowBordered(window, !borderless);
@@ -489,12 +491,12 @@ namespace SF::Engine
         onTitle(title);
     }
 
-    void Window::SetIcons(const std::vector<std::filesystem::path> &filenames) const
+    void Window::SetIcons(const std::vector<File> &filenames) const
     {
         std::vector<std::unique_ptr<Bitmap>> bitmaps;
         std::vector<SDL_Surface *> surfaces;
 
-        for (const auto &filename: filenames)
+        for (auto filename: filenames)
         {
             auto bitmap = std::make_unique<Bitmap>(filename);
             if (!bitmap)

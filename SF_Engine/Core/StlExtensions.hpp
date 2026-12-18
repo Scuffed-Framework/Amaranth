@@ -12,6 +12,36 @@
 
 namespace SF::Engine
 {
+    consteval uint64_t HashString(const char *str)
+    {
+        uint64_t hash = 14695981039346656037ull;
+
+        while (*str)
+        {
+            hash ^= static_cast<uint64_t>(*str++);
+            hash *= 1099511628211ull;
+        }
+
+        return hash;
+    }
+
+    inline int GetSequenceGap(const unsigned short seqId1, const unsigned short seqId2)
+    {
+        if (const int gap = seqId1 - seqId2;
+            std::abs(gap) <= 32768) // Difference is small, meaning sequence IDs are close together
+            return gap;
+        // Difference is big, meaning sequence IDs are far apart
+        return (seqId1 <= 32768 ? std::numeric_limits<unsigned short>::max() + 1 + seqId1 : seqId1) -
+               (seqId2 <= 32768 ? std::numeric_limits<unsigned short>::max() + 1 + seqId2 : seqId2);
+    }
+    struct NoOpDeleter
+    {
+        template<typename T>
+        void operator()(T *) const noexcept
+        {
+        }
+    };
+
     static constexpr std::uint32_t InvalidIndex = UINT32_MAX;
 
     struct DragAndDropObjectTag

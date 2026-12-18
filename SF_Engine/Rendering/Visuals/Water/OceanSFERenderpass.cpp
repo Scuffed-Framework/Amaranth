@@ -1,23 +1,19 @@
-#ifndef VK_NO_PROTOTYPES
-    #define VK_NO_PROTOTYPES
-#endif
-
-
 #include "OceanSFERenderpass.hpp"
+
+#include <chrono>
+#include <string>
+
 #include <Controllers/CameraController.hpp>
 #include <Engine/Engine.hpp>
-#include <Rendering/RenderSystem.hpp>
-#include <Rendering/SharedFunctions.hpp>
-#include <Rendering/Visuals/Mesh/Vertex.hpp> // PatchVertex::GetVertexInput()
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
+#include <Platform/Windowing/WindowManager.hpp>
+#include <Rendering/RHI/Pipelines/RenderPipelineBuilder.hpp>
+#include <Rendering/SharedSamplers.hpp>
+#include <Rendering/Visuals/Mesh/Vertex.hpp>
 
 namespace SF::Engine
 {
-    OceanTessellationSFERenderpass::OceanTessellationSFERenderpass(Pipeline::Stage stage,
-                                                                   const OceanTessellationParams &params) :
-        EngineRenderpass(stage), params_(params)
+    OceanTessellationSFERenderpass::OceanTessellationSFERenderpass(const OceanTessellationParams &params) :
+        params_(params)
     {
         clipmapMesh_ = std::make_unique<OceanClipmapMesh>(
                 /*ringCount=*/5,
@@ -27,97 +23,124 @@ namespace SF::Engine
         ubo_         = std::make_unique<UniformBuffer>(sizeof(OceanTessellationFrameUBO));
         spectrumUBO_ = std::make_unique<UniformBuffer>(sizeof(OceanFFTSpectrumUBO));
 
-        const uint32_t N = fftSettings_.N;
-        const UVec2 size{N, N};
-
-        initialSpectrumTex_ = std::make_unique<Image2dArray>(
-                size, 4, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_USAGE_STORAGE_BIT,
-                VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, false, false);
-
-        spectrumTex_ = std::make_unique<Image2dArray>(size, 8, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                      VK_IMAGE_USAGE_STORAGE_BIT, VK_FILTER_LINEAR,
-                                                      VK_SAMPLER_ADDRESS_MODE_REPEAT, false, false);
-
-        fourierTarget_ = std::make_unique<Image2dArray>(size, 8, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                        VK_IMAGE_USAGE_STORAGE_BIT, VK_FILTER_LINEAR,
-                                                        VK_SAMPLER_ADDRESS_MODE_REPEAT, false, false);
-
-        displacementTex_ =
-                std::make_unique<Image2dArray>(size, 4, VK_FORMAT_R32G32B32A32_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                               VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                               VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, false, true);
-
-        slopeTex_ = std::make_unique<Image2dArray>(size, 4, VK_FORMAT_R32G32_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-                                                   VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, false, true);
-
         spectrumParamsBuf_ = std::make_unique<Buffer>(sizeof(SpectrumParameters) * fftSettings_.spectrums.size(),
-                                                      VK_BUFFER_USAGE_STORAGE_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
-                                                      VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT,
+                                                      RHI::BufferUsageFlags::Storage, RHI::MemoryUsage::DeviceLocal,
                                                       std::as_bytes(std::span(fftSettings_.spectrums)));
 
-        // ---- Compute pipelines: one per kernel. Each #pragma kernel in
-        // OceanFFT.comp.shader becomes its own entry point selected via a
-        // define, since ComputePipeline compiles a single shader file with
-        // a single entry point. ----
-        auto kernelDefines = [](const char *kernelName)
-        { return std::vector<Shader::Define>{{"OCEAN_FFT_KERNEL", kernelName}}; };
+        // All six kernels live in one shader file and are selected with a define.
+        const auto kernel = [](const char *kernelName)
+        {
+            return std::make_unique<ComputePipeline>(
+                    "Shaders/Ocean/OceanFFTSpectrum.shader"_asset,
+                    std::vector<Shader::Define>{{"OCEAN_FFT_KERNEL", kernelName}});
+        };
+        initSpectrumPipeline_   = kernel("CS_InitializeSpectrum");
+        packConjugatePipeline_  = kernel("CS_PackSpectrumConjugate");
+        updateSpectrumPipeline_ = kernel("CS_UpdateSpectrumForFFT");
+        horizontalFFTPipeline_  = kernel("CS_HorizontalFFT");
+        verticalFFTPipeline_    = kernel("CS_VerticalFFT");
+        assemblePipeline_       = kernel("CS_AssembleMaps");
 
-        initSpectrumPipeline_ /*****/ = std::make_unique<ComputePipeline>("Shaders/Ocean/OceanFFTSpectrum.shader",
-                                                                          kernelDefines("CS_InitializeSpectrum"));
-        packConjugatePipeline_ /****/ = std::make_unique<ComputePipeline>("Shaders/Ocean/OceanFFTSpectrum.shader",
-                                                                          kernelDefines("CS_PackSpectrumConjugate"));
-        updateSpectrumPipeline_ /* */ = std::make_unique<ComputePipeline>("Shaders/Ocean/OceanFFTSpectrum.shader",
-                                                                          kernelDefines("CS_UpdateSpectrumForFFT"));
-        horizontalFFTPipeline_ /****/ = std::make_unique<ComputePipeline>("Shaders/Ocean/OceanFFTSpectrum.shader",
-                                                                          kernelDefines("CS_HorizontalFFT"));
-        verticalFFTPipeline_ /******/ = std::make_unique<ComputePipeline>("Shaders/Ocean/OceanFFTSpectrum.shader",
-                                                                          kernelDefines("CS_VerticalFFT"));
-        assemblePipeline_ /*********/ = std::make_unique<ComputePipeline>("Shaders/Ocean/OceanFFTSpectrum.shader",
-                                                                          kernelDefines("CS_AssembleMaps"));
+        SyncParamsToFrameData();
+    }
 
-        std::vector<Shader::Define> defines = {
-                {"USE_TESSELLATION", "1"},
-                {"MAX_TESS_FACTOR", std::to_string(static_cast<int>(params_.tessFactor))},
+    void OceanTessellationSFERenderpass::Declare(PassBuilder &b)
+    {
+        using U = ResourceUsage;
+
+        const uint32_t N = fftSettings_.N;
+
+        const auto layered = [&](const char *name, const uint32_t layers, const bool persistent, const bool zeroed)
+        {
+            GraphImageDesc d;
+            d.format          = RHI::ImageFormat::RGBA32Float;
+            d.viewRelative    = false;
+            d.size            = {N, N};
+            d.arrayLayers     = layers;
+            d.persistent      = persistent;
+            d.clearOnAllocate = zeroed;
+            return b.NewImage(name, d);
         };
 
-        // PatchVertex layout: location 0 = position, 1 = uv, 2 = normal.
-        // RenderPipeline must configure VkPipelineTessellationStateCreateInfo
-        // with patchControlPoints = 4 when topology == PATCH_LIST.
-        pipeline_ = std::make_unique<RhiRenderPipeline>(
-                stage, "Shaders/Ocean/OceanTessellation.shader",
-                std::vector<Shader::VertexInput>{PatchVertex::GetVertexInput()}, defines,
-                RhiRenderPipeline::Mode::Polygon, RhiRenderPipeline::Depth::ReadWrite, VK_PRIMITIVE_TOPOLOGY_PATCH_LIST,
-                VK_POLYGON_MODE_FILL, VK_CULL_MODE_FRONT_BIT, VK_FRONT_FACE_COUNTER_CLOCKWISE);
+        const ResourceHandle initial = b.Write(layered("ocean_initial_spectrum", 4, true, false), U::StorageWrite);
+        const ResourceHandle fourier = b.Create(layered("ocean_fourier", 8, false, false), U::StorageWrite);
+        displacement_                = b.Write(layered("ocean_displacement", 4, true, true), U::StorageWrite);
+        slope_                       = b.Write(layered("ocean_slope", 4, true, true), U::StorageWrite);
 
-        setupDescriptorSet();
-        setupComputeDescriptorSets();
+        RHI::BindGroupEntry params;
+        params.binding = 1;
+        params.type    = RHI::DescriptorType::StorageBuffer;
+        params.buffer  = spectrumParamsBuf_->GetBuffer();
+        params.range   = ~0ull;
 
+        const FrameGraph &graph = b.Graph();
+        const auto makeSet      = [&](ComputePipeline &pipeline)
         {
-            CommandBuffer initCmd = CommandBuffer(true);
+            // Superset of every kernel's bindings; whatever a kernel doesn't declare is skipped.
+            auto set = std::make_unique<GraphBindGroup>(pipeline, graph);
+            set->Entry(spectrumUBO_->GetBindEntry(0))
+                    .Entry(params)
+                    .Storage(2, initial)
+                    .Storage(3, fourier)
+                    .Storage(4, displacement_)
+                    .Storage(5, slope_)
+                    .Storage(6, fourier);
+            return set;
+        };
 
-            initSpectrumPipeline_->Dispatch(initCmd, UVec3{N / 8, N / 8, 1});
+        initSpectrumSet_   = makeSet(*initSpectrumPipeline_);
+        packConjugateSet_  = makeSet(*packConjugatePipeline_);
+        updateSpectrumSet_ = makeSet(*updateSpectrumPipeline_);
+        horizontalFFTSet_  = makeSet(*horizontalFFTPipeline_);
+        verticalFFTSet_    = makeSet(*verticalFFTPipeline_);
+        assembleSet_       = makeSet(*assemblePipeline_);
+    }
 
-            // CS_PackSpectrumConjugate reads the same image it writes for the
-            // mirrored coordinate, so a barrier is needed between the two
-            // dispatches even though they're both "init" passes.
-            ImageArrayBarrier(initCmd, initialSpectrumTex_->GetImage(), VK_IMAGE_LAYOUT_GENERAL,
-                              VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT,
-                              VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                              /*layerCount=*/4);
+    void OceanTessellationSFERenderpass::Execute(PassContext &ctx)
+    {
+        if (!ctx.Get(displacement_) || !ctx.Get(slope_))
+            return; // allocation failed (already logged by the graph)
 
-            packConjugatePipeline_->Dispatch(initCmd, UVec3{N / 8, N / 8, 1});
+        UpdateFrameData();
+        UpdateUBO();
+        RunFFT(ctx);
+    }
 
-            // Leave initialSpectrumTex_ readable by CS_UpdateSpectrumForFFT
-            // every frame thereafter.
-            ImageArrayBarrier(initCmd, initialSpectrumTex_->GetImage(), VK_IMAGE_LAYOUT_GENERAL,
-                              VK_IMAGE_LAYOUT_GENERAL, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                              VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                              /*layerCount=*/4);
+    void OceanTessellationSFERenderpass::RunFFT(PassContext &ctx)
+    {
+        RHI::CommandList &cmd = ctx.Cmd();
+        const uint32_t N      = fftSettings_.N;
+        const uint32_t g      = N / 8; // 8x8 workgroups over the N x N field
 
-            initCmd.SubmitIdle();
+        // One kernel: bind, dispatch, make its output visible to the next kernel (everything here is storage).
+        const auto run = [&](ComputePipeline &pipeline, GraphBindGroup &set, const uint32_t x, const uint32_t y)
+        {
+            pipeline.Bind(cmd);
+            set.Bind(cmd);
+            cmd.Dispatch(x, y, 1);
+            ctx.StorageBarrier();
+        };
+
+        // 0. One-time: initial spectrum. CS_PackSpectrumConjugate reads the image it writes (the mirrored
+        //    coordinate), hence a barrier between the two even though both are "init".
+        if (needsInit_)
+        {
+            run(*initSpectrumPipeline_, *initSpectrumSet_, g, g);
+            run(*packConjugatePipeline_, *packConjugateSet_, g, g);
+            needsInit_ = false;
         }
+
+        // 1. Time-evolve the spectrum into the Fourier working set.
+        run(*updateSpectrumPipeline_, *updateSpectrumSet_, g, g);
+
+        // 2. N-point FFT, horizontal then vertical (in place; the log2(N) butterfly passes run inside the kernel,
+        //    one workgroup per row/column).
+        run(*horizontalFFTPipeline_, *horizontalFFTSet_, 1, N);
+        run(*verticalFFTPipeline_, *verticalFFTSet_, 1, N);
+
+        // 3. Assemble displacement / slope / foam (permutation + Tessendorf choppiness + foam accumulation).
+        //    The graph transitions the two maps for OceanDrawPass afterwards.
+        run(*assemblePipeline_, *assembleSet_, g, g);
     }
 
     void OceanTessellationSFERenderpass::RebuildMesh()
@@ -128,181 +151,18 @@ namespace SF::Engine
                 /*patchCount=*/params_.patchCount);
     }
 
-    void OceanTessellationSFERenderpass::setupDescriptorSet()
-    {
-        descSet_ = std::make_unique<DescriptorSet>(*pipeline_);
-
-        VkDescriptorBufferInfo bufInfo{ubo_->GetBuffer(), 0, VK_WHOLE_SIZE};
-
-        VkWriteDescriptorSet uboWrite{};
-        uboWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        uboWrite.dstSet          = descSet_->GetDescriptorSet();
-        uboWrite.dstBinding      = 0;
-        uboWrite.descriptorCount = 1;
-        uboWrite.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        uboWrite.pBufferInfo     = &bufInfo;
-
-        VkDescriptorImageInfo dispInfo{displacementTex_->GetSampler(), displacementTex_->GetView(),
-                                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-
-        VkWriteDescriptorSet dispWrite{};
-        dispWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        dispWrite.dstSet          = descSet_->GetDescriptorSet();
-        dispWrite.dstBinding      = 1;
-        dispWrite.descriptorCount = 1;
-        dispWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        dispWrite.pImageInfo      = &dispInfo;
-
-        VkDescriptorImageInfo slopeInfo{slopeTex_->GetSampler(), slopeTex_->GetView(),
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL};
-
-        VkWriteDescriptorSet slopeWrite{};
-        slopeWrite.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        slopeWrite.dstSet          = descSet_->GetDescriptorSet();
-        slopeWrite.dstBinding      = 2;
-        slopeWrite.descriptorCount = 1;
-        slopeWrite.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        slopeWrite.pImageInfo      = &slopeInfo;
-
-        DescriptorSet::Update({uboWrite, dispWrite, slopeWrite});
-    }
-
-    void OceanTessellationSFERenderpass::setupComputeDescriptorSets()
-    {
-        VkDescriptorBufferInfo spectrumBufInfo{spectrumUBO_->GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo paramsBufInfo{spectrumParamsBuf_->GetBuffer(), 0, VK_WHOLE_SIZE};
-
-        VkDescriptorImageInfo initialSpecInfo{VK_NULL_HANDLE, initialSpectrumTex_->GetView(), VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo spectrumInfo{VK_NULL_HANDLE, spectrumTex_->GetView(), VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo fourierInfo{VK_NULL_HANDLE, fourierTarget_->GetView(), VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo dispStorageInfo{VK_NULL_HANDLE, displacementTex_->GetView(), VK_IMAGE_LAYOUT_GENERAL};
-        VkDescriptorImageInfo slopeStorageInfo{VK_NULL_HANDLE, slopeTex_->GetView(), VK_IMAGE_LAYOUT_GENERAL};
-
-        // Helper lambdas, each captures the ds by value after the set is created.
-        auto W_UBO = [&](VkDescriptorSet ds)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = ds;
-            w.dstBinding      = 0;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-            w.pBufferInfo     = &spectrumBufInfo;
-            return w;
-        };
-        auto W_Params = [&](VkDescriptorSet ds)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = ds;
-            w.dstBinding      = 1;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-            w.pBufferInfo     = &paramsBufInfo;
-            return w;
-        };
-        auto W_InitSpec = [&](VkDescriptorSet ds)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = ds;
-            w.dstBinding      = 2;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w.pImageInfo      = &initialSpecInfo;
-            return w;
-        };
-        auto W_Spectrum = [&](VkDescriptorSet ds)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = ds;
-            w.dstBinding      = 3;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w.pImageInfo      = &spectrumInfo;
-            return w;
-        };
-        auto W_Disp = [&](VkDescriptorSet ds)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = ds;
-            w.dstBinding      = 4;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w.pImageInfo      = &dispStorageInfo;
-            return w;
-        };
-        auto W_Slope = [&](VkDescriptorSet ds)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = ds;
-            w.dstBinding      = 5;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w.pImageInfo      = &slopeStorageInfo;
-            return w;
-        };
-        auto W_Fourier = [&](VkDescriptorSet ds)
-        {
-            VkWriteDescriptorSet w{VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET};
-            w.dstSet          = ds;
-            w.dstBinding      = 6;
-            w.descriptorCount = 1;
-            w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-            w.pImageInfo      = &fourierInfo;
-            return w;
-        };
-
-        // CS_InitializeSpectrum, bindings 0, 1, 2
-        {
-            initSpectrumDescSet_ = std::make_unique<DescriptorSet>(*initSpectrumPipeline_);
-            VkDescriptorSet ds   = initSpectrumDescSet_->GetDescriptorSet();
-            DescriptorSet::Update({W_UBO(ds), W_Params(ds), W_InitSpec(ds)});
-        }
-        // CS_PackSpectrumConjugate, bindings 0, 2
-        {
-            packConjugateDescSet_ = std::make_unique<DescriptorSet>(*packConjugatePipeline_);
-            VkDescriptorSet ds    = packConjugateDescSet_->GetDescriptorSet();
-            DescriptorSet::Update({W_UBO(ds), W_InitSpec(ds)});
-        }
-        // CS_UpdateSpectrumForFFT, bindings 0, 2 (read), 3 (write)
-        {
-            updateSpectrumDescSet_ = std::make_unique<DescriptorSet>(*updateSpectrumPipeline_);
-            VkDescriptorSet ds     = updateSpectrumDescSet_->GetDescriptorSet();
-            DescriptorSet::Update({W_UBO(ds), W_InitSpec(ds), W_Spectrum(ds)});
-        }
-        // CS_HorizontalFFT, bindings 0, 6
-        {
-            horizontalFFTDescSet_ = std::make_unique<DescriptorSet>(*horizontalFFTPipeline_);
-            VkDescriptorSet ds    = horizontalFFTDescSet_->GetDescriptorSet();
-            DescriptorSet::Update({W_UBO(ds), W_Fourier(ds)});
-        }
-        // CS_VerticalFFT, bindings 0, 6
-        {
-            verticalFFTDescSet_ = std::make_unique<DescriptorSet>(*verticalFFTPipeline_);
-            VkDescriptorSet ds  = verticalFFTDescSet_->GetDescriptorSet();
-            DescriptorSet::Update({W_UBO(ds), W_Fourier(ds)});
-        }
-        // CS_AssembleMaps, bindings 0, 3 (read), 4, 5
-        {
-            assembleDescSet_   = std::make_unique<DescriptorSet>(*assemblePipeline_);
-            VkDescriptorSet ds = assembleDescSet_->GetDescriptorSet();
-            DescriptorSet::Update({W_UBO(ds), W_Spectrum(ds), W_Disp(ds), W_Slope(ds)});
-        }
-    }
-
     void OceanTessellationSFERenderpass::SetParams(const OceanTessellationParams &params)
     {
-        const bool meshChanged =
-                (params.patchCount != params_.patchCount) || (params.patchExtent != params_.patchExtent);
+        const bool meshChanged = params.patchCount != params_.patchCount;
 
         params_ = params;
-        syncParamsToFrameData();
+        SyncParamsToFrameData();
 
         if (meshChanged)
-        {
             RebuildMesh();
-        }
     }
 
-    void OceanTessellationSFERenderpass::syncParamsToFrameData()
+    void OceanTessellationSFERenderpass::SyncParamsToFrameData()
     {
         // Wave
         frameData_.waveAmplitude  = params_.waveAmplitude;
@@ -345,73 +205,17 @@ namespace SF::Engine
         frameData_.normalStrength = fftSettings_.normalStrength.x;
     }
 
-    void OceanTessellationSFERenderpass::RunFFTPass(const CommandBuffer &cmd)
-    {
-        const uint32_t N                        = fftSettings_.N;
-        constexpr VkPipelineStageFlags kCompute = VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT;
-
-        // 1. Update time-evolved spectrum (writes into fourierTarget_, which
-        //    aliases spectrumTex_'s memory -- see CS_UpdateSpectrumForFFT
-        //    binding setup: both bound to bindings 3/6 of the same images).
-        updateSpectrumDescSet_->BindDescriptor(cmd);
-        updateSpectrumPipeline_->Dispatch(cmd, UVec3{N / 8, N / 8, 1});
-
-        // Barrier: spectrum write -> FFT read/write (8 layers)
-        ImageArrayBarrier(cmd, fourierTarget_->GetImage(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, kCompute,
-                          kCompute, /*layerCount=*/8);
-
-        // 2. 1024-point FFT, horizontal then vertical (in-place, log2(1024)=10
-        //    butterfly passes each, done inside the compute shader's loop).
-        horizontalFFTDescSet_->BindDescriptor(cmd);
-        horizontalFFTPipeline_->Dispatch(cmd, UVec3{1, N, 1});
-
-        ImageArrayBarrier(cmd, fourierTarget_->GetImage(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT, kCompute,
-                          kCompute, /*layerCount=*/8);
-
-        verticalFFTDescSet_->BindDescriptor(cmd);
-        verticalFFTPipeline_->Dispatch(cmd, UVec3{1, N, 1}, {1, 1, 1});
-
-        ImageArrayBarrier(cmd, fourierTarget_->GetImage(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_GENERAL,
-                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, kCompute, kCompute, /*layerCount=*/8);
-
-        // 3. Assemble final displacement/slope/foam maps with permutation +
-        //    Tessendorf choppiness + foam accumulation.
-        assembleDescSet_->BindDescriptor(cmd);
-        assemblePipeline_->Dispatch(cmd, UVec3{N / 8, N / 8, 1});
-
-        // Barrier: displacement/slope write -> graphics sampled read.
-        ImageArrayBarrier(cmd, displacementTex_->GetImage(), VK_IMAGE_LAYOUT_GENERAL,
-                          VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_ACCESS_SHADER_WRITE_BIT,
-                          VK_ACCESS_SHADER_READ_BIT, kCompute, VK_PIPELINE_STAGE_TESSELLATION_EVALUATION_SHADER_BIT,
-                          /*layerCount=*/4);
-
-        ImageArrayBarrier(cmd, slopeTex_->GetImage(), VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                          VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT, kCompute,
-                          VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                          /*layerCount=*/4);
-
-        // Note: displacementTex_/slopeTex_ are left in SHADER_READ_ONLY_OPTIMAL
-        // after the graphics passes consume them this frame. CS_AssembleMaps
-        // (which reads back displacementTex_'s foam alpha next frame) needs
-        // them back in GENERAL -- add a transition at the top of this
-        // function (GENERAL <- SHADER_READ_ONLY_OPTIMAL) once the render
-        // pass that samples them is known, so the layouts round-trip
-        // correctly frame to frame.
-    }
-
     void OceanTessellationSFERenderpass::UpdateFrameData()
     {
         auto *cam    = CameraController::Get().GetActive();
         auto *window = WindowManager::Get()->GetWindow(0);
 
-        float dt = std::chrono::duration<float, std::milli>(Engine::Get()->GetDelta()).count();
+        const float dt = std::chrono::duration<float, std::milli>(Engine::Get()->GetDelta()).count();
         accumulatedTime_ += dt;
 
-        float aspect = window->GetAspectRatio();
-        Mat4 view    = cam->GetView();
-        Mat4 proj    = cam->GetProjection(aspect);
+        const float aspect = window->GetAspectRatio();
+        const Mat4 view    = cam->GetView();
+        const Mat4 proj    = cam->GetProjection(aspect);
 
         frameData_.viewProj  = proj * view;
         frameData_.invView   = inverse(view);
@@ -419,18 +223,17 @@ namespace SF::Engine
         frameData_.cameraPos = cam->GetPosition();
         frameData_.time      = accumulatedTime_;
 
-        auto sz               = window->GetSize();
+        const auto sz         = window->GetSize();
         frameData_.screenSize = Vec2(sz.x, sz.y);
 
-        syncParamsToFrameData();
+        SyncParamsToFrameData();
 
-        // Recenter the camera-relative ocean clipmap and project it onto the
-        // planet sphere. planetCenter is vec3(0) in render coordinates
-        // (frameData_.cameraPos is therefore already planet-relative).
+        // Recenter the camera-relative ocean clipmap and project it onto the planet sphere. planetCenter is vec3(0)
+        // in render coordinates (frameData_.cameraPos is therefore already planet-relative).
         clipmapMesh_->RegenerateAt(frameData_.cameraPos, frameData_.planetCenter, frameData_.planetRadius);
     }
 
-    void OceanTessellationSFERenderpass::updateUBO()
+    void OceanTessellationSFERenderpass::UpdateUBO()
     {
         OceanFFTSpectrumUBO spectrumUBO{};
         spectrumUBO.frameTime = accumulatedTime_ * 0.001f; // ms -> s
@@ -461,17 +264,49 @@ namespace SF::Engine
         ubo_->Update(frameData_);
     }
 
-    void OceanTessellationSFERenderpass::Render(const CommandBuffer &commandBuffer)
+    // ------------------------------------------------------------------------------------------------------------
+    // Draw
+    // ------------------------------------------------------------------------------------------------------------
+
+    OceanDrawPass::OceanDrawPass(OceanTessellationSFERenderpass &ocean) : ocean_(ocean) {}
+
+    void OceanDrawPass::Declare(PassBuilder &b)
     {
-        UpdateFrameData();
-        updateUBO();
+        const ResourceHandle displacement = b.Read(ocean_.GetDisplacement(), ResourceUsage::SampledTexture);
+        const ResourceHandle slope        = b.Read(ocean_.GetSlope(), ResourceUsage::SampledTexture);
+        b.WriteColor(b.Get("hdr"), 0);
+        b.WriteDepth(b.Get("gbuf_depth"));
 
-        RunFFTPass(commandBuffer);
+        const std::vector<Shader::Define> defines = {
+                {"USE_TESSELLATION", "1"},
+                {"MAX_TESS_FACTOR", std::to_string(ocean_.GetMaxTessFactor())},
+        };
 
-        pipeline_->BindPipeline(commandBuffer);
-        descSet_->BindDescriptor(commandBuffer);
-        clipmapMesh_->Draw(commandBuffer);
+        // Vertex layout is SF::Engine::Vertex (0 position, 1 normal, 2 uv, 3 tangent); the clipmap writes position,
+        // uv (texCoord) and normal. Each patch is 4 control points (CCW quad), so the pipeline is a PatchList with
+        // patchControlPoints = 4.
+        pipeline_ = RenderPipelineBuilder()
+                            .Shader("Shaders/Ocean/OceanTessellation.shader")
+                            .VertexInput(Vertex::GetVertexInput())
+                            .Defines(defines)
+                            .Topology(RHI::PrimitiveTopology::PatchList)
+                            .PatchControlPoints(4)
+                            .Depth(RhiRenderPipeline::Depth::ReadWrite)
+                            .CullMode(RHI::CullMode::None)
+                            .FrontFace(RHI::FrontFace::CounterClockwise)
+                            .Create(b.Targets());
+
+        bindings_ = std::make_unique<GraphBindGroup>(*pipeline_, b.Graph());
+        bindings_->Entry(ocean_.GetFrameBuffer().GetBindEntry(0))
+                .SampledWith(1, displacement, SharedSamplers::GetLinearRepeatSampler())
+                .SampledWith(2, slope, SharedSamplers::GetLinearRepeatSampler());
     }
 
+    void OceanDrawPass::Execute(PassContext &ctx)
+    {
+        RHI::CommandList &cmd = ctx.Cmd();
+        pipeline_->Bind(cmd);
+        bindings_->Bind(cmd);
+        ocean_.GetMesh().Draw(cmd);
+    }
 } // namespace SF::Engine
-#pragma GCC diagnostic pop

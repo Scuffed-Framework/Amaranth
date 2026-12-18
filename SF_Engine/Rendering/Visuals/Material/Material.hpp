@@ -1,49 +1,16 @@
 #pragma once
+#include <Assets/Bitmaps/Bitmap.hpp>
 #include <EntityComponentSystem/Component.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
-#include <Math/BasicMath.hpp>
-#include <Rendering/RHI/Images/Image.hpp>
+#include <Math/Math.hpp>
 #include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <memory>
+
 #include "Color/Color.hpp"
 
 namespace SF::Engine
 {
-    inline Image2d MakeTextureFromColor(Color col)
-    {
-        auto bitmap = std::make_unique<Bitmap>(UVec2{1, 1}, 4);
-
-        const uint32_t packed = col.ToInt(Color::PackingOrder::RGBA);
-        uint8_t *data         = bitmap->GetData().get();
-
-        // RGBA order, byte-for-byte
-        data[0] = static_cast<uint8_t>((packed >> 24) & 0xFF); // R
-        data[1] = static_cast<uint8_t>((packed >> 16) & 0xFF); // G
-        data[2] = static_cast<uint8_t>((packed >> 8) & 0xFF);  // B
-        data[3] = static_cast<uint8_t>(packed & 0xFF);         // A
-
-        return Image2d(std::move(bitmap), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                       VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_FILTER_LINEAR,
-                       VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_SAMPLE_COUNT_1_BIT, false, false);
-    }
-
-    // TODO: merge or remove
-    struct Std140 PBRMaterialPushConstants
-    {
-        Vec4 baseColor; // rgba
-        float metallicFactor;
-        float roughnessFactor;
-        float aoFactor;
-        float emissiveFactor;
-
-        float heightScale;
-        float tessellationFactor;
-        float tessMinDistance;
-        float tessMaxDistance;
-    };
-    static_assert(std::is_trivially_copyable_v<PBRMaterialPushConstants>);
-
-    struct MeshMaterial : public Component::Registrar<MeshMaterial>, public DragAndDropObjectTag
+    class MeshMaterial : public Component::Registrar<MeshMaterial>, public DragAndDropObjectTag
     {
         // TODO: DND Images in Editor and Reflected Types
         static bool Reflect()
@@ -55,23 +22,36 @@ namespace SF::Engine
                     ->Field("Normal Map", &MeshMaterial::normal)
                     ->Field("PBR", &MeshMaterial::pbr)
                     ->Field("Emission Mask", &MeshMaterial::emissive)
-
                     ->Field("Base Color", &MeshMaterial::baseColor)
                     ->Field("Roughness Factor", &MeshMaterial::roughnessFactor)
                     ->Field("Ambient Occlusion Factor", &MeshMaterial::aoFactor)
-                    ->Field("Emissive Factor", &MeshMaterial::emissiveFactor);
+                    ->Field("Emissive Factor", &MeshMaterial::emissiveFactor)
+                    ->Field("Displacement Factor", &MeshMaterial::displacementFactor)
+                    ->Field("Tessellation Factor", &MeshMaterial::tessellationFactor)
+                    ->Field("Tessellation Min Distance", &MeshMaterial::tessMinDistance)
+                    ->Field("Tessellation Max Distance", &MeshMaterial::tessMaxDistance)
+                    ->Field("Displacement Mode", &MeshMaterial::displacementMode);
+
             return true;
         }
         inline static const bool Registered = (Register("Material"), Reflect());
 
-        std::shared_ptr<Image2d> albedo;   // bind=4  (white if null)
-        std::shared_ptr<Image2d> normal;   // bind=5  (flat if null)
-        std::shared_ptr<Image2d> pbr;      // bind=6  (r=rough g=metal b=ao, white if null)
-        std::shared_ptr<Image2d> emissive; // bind=7  (black if null)
+    public:
+        std::shared_ptr</*Image2d*/ Bitmap> albedo;   // bind=4  (white if null)
+        std::shared_ptr</*Image2d*/ Bitmap> normal;   // bind=5  (flat if null)
+        std::shared_ptr</*Image2d*/ Bitmap> pbr;      // bind=6  (r=rough g=metal b=ao, white if null)
+        std::shared_ptr</*Image2d*/ Bitmap> emissive; // bind=7  (black if null)
         // TODO:
-        // std::shared_ptr<Image2d> roughness;
-        // std::shared_ptr<Image2d> ao;
-        // std::shared_ptr<Image2d> displacement;
+        // std::shared_ptr<Bitmap> roughness;
+        // std::shared_ptr<Bitmap> ao;
+        // std::shared_ptr<Bitmap> displacement;
+
+        enum class DisplacementMode
+        {
+            Vertex,
+            Pixel,
+            Tesselation
+        };
 
         Color baseColor       = {1, 1, 1, 1};
         float roughnessFactor = 1.0f;
@@ -79,10 +59,11 @@ namespace SF::Engine
         float aoFactor        = 1.0f;
         float emissiveFactor  = 0.0f;
         // TODO:
-        // float displacementFactor = 0.05f;
-        // float tessellationFactor = 16.0f;
-        // float tessMinDistance    = 5.0f;
-        // float tessMaxDistance    = 50.0f;
+        float displacementFactor          = 0.00f;
+        float tessellationFactor          = 16.0f;
+        float tessMinDistance             = 5.0f;
+        float tessMaxDistance             = 50.0f;
+        DisplacementMode displacementMode = DisplacementMode::Tesselation;
 
         void Reset() override
         {
@@ -139,26 +120,23 @@ namespace SF::Engine
             // Only deserialize if the child node exists
             if (XMLNode n = node.GetChild("albedo"); n.IsValid())
             {
-                albedo = std::make_shared<Image2d>("", VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, true, true,
-                                                   false);
+                // Extent is set by Bitmap::Deserialize()
+                albedo = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
                 albedo->Deserialize(n);
             }
             if (XMLNode n = node.GetChild("normal"); n.IsValid())
             {
-                normal = std::make_shared<Image2d>("", VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, true, true,
-                                                   false);
+                normal = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
                 normal->Deserialize(n);
             }
             if (XMLNode n = node.GetChild("pbr"); n.IsValid())
             {
-                pbr = std::make_shared<Image2d>("", VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, true, true,
-                                                false);
+                pbr = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
                 pbr->Deserialize(n);
             }
             if (XMLNode n = node.GetChild("emissive"); n.IsValid())
             {
-                emissive = std::make_shared<Image2d>("", VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, true, true,
-                                                     false);
+                emissive = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
                 emissive->Deserialize(n);
             }
 
@@ -177,4 +155,6 @@ namespace SF::Engine
             }
         }
     };
+
+    static MeshMaterial DefaultMaterial{};
 } // namespace SF::Engine

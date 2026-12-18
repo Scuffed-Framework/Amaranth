@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <cstdint>
 
 namespace SF::Engine::Lighting

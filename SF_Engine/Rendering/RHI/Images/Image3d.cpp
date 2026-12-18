@@ -1,68 +1,66 @@
-#include <Math/BasicMath.hpp>
-#include <Rendering/RHI/Memory/Buffer.hpp>
-#include <Rendering/RenderSystem.hpp>
 #include "Image.hpp"
 
 namespace SF::Engine
 {
-
-    Image3d::Image3d(const UVec3 &extent, VkFormat format, VkImageLayout layout, VkImageUsageFlags usage,
-                     VkFilter filter, VkSamplerAddressMode addressMode, VkSampleCountFlagBits samples, bool anisotropic,
-                     bool mipmap) :
-        Image(filter, addressMode, samples, layout,
-              usage | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, format,
-              mipmap ? GetMipLevels(extent) : 1, 1, extent)
+    namespace
     {
-        Image::anisotropic = anisotropic;
-        Image::mipmap      = mipmap;
-        InternalCreate();
+        constexpr RHI::ImageUsageFlags kTransfer =
+                RHI::ImageUsageFlags::TransferDst | RHI::ImageUsageFlags::TransferSrc;
+
+        RHI::ImageDesc Prepare3D(RHI::ImageDesc d)
+        {
+            d.type        = RHI::ImageType::Image3D;
+            d.arrayLayers = 1;
+            d.usage       = d.usage | kTransfer;
+            if (d.voxelSize == 0 && d.format != RHI::ImageFormat::Undefined && !RHI::IsCompressedFormat(d.format))
+                d.voxelSize = RHI::FormatBytesPerPixel(d.format);
+            return d;
+        }
+
+        RHI::ImageDesc Make3D(const Ui32Vec3 &extent, RHI::ImageFormat format, RHI::ImageUsageFlags usage,
+                              uint32_t samples, bool anisotropic, bool mipmap, uint32_t voxelSize)
+        {
+            RHI::ImageDesc d;
+            d.extent      = extent;
+            d.format      = format;
+            d.usage       = usage;
+            d.samples     = samples;
+            d.mipLevels   = mipmap ? Image::GetMipLevels(extent) : 1;
+            d.anisotropic = anisotropic;
+            d.voxelSize   = voxelSize;
+            return d;
+        }
+    } // namespace
+
+    Image3d::Image3d(const RHI::ImageDesc &desc, RHI::ImageFilter filter, RHI::SamplerAddressMode addressMode,
+                     RHI::ImageLayout layout) : Image(Prepare3D(desc), filter, addressMode, layout)
+    {
     }
 
-    Image3d::Image3d(const UVec3 &extent, const uint8_t *voxels, size_t voxelSizeBytes, VkFormat format,
-                     VkImageLayout layout, VkImageUsageFlags usage, VkFilter filter, VkSamplerAddressMode addressMode,
-                     VkSampleCountFlagBits samples, bool anisotropic, bool mipmap) :
-        Image(filter, addressMode, samples, layout,
-              usage | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT, format,
-              mipmap ? GetMipLevels(extent) : 1, 1, extent),
-        voxelSize_(voxelSizeBytes)
+    Image3d::Image3d(const Ui32Vec3 &extent, RHI::ImageFormat format, RHI::ImageLayout layout,
+                     RHI::ImageUsageFlags usage, RHI::ImageFilter filter, RHI::SamplerAddressMode addressMode,
+                     uint32_t samples, bool anisotropic, bool mipmap) :
+        Image3d(Make3D(extent, format, usage, samples, anisotropic, mipmap, 0), filter, addressMode, layout)
     {
-        Image::anisotropic = anisotropic;
-        Image::mipmap      = mipmap;
-        InternalCreate();
+    }
+
+    Image3d::Image3d(const Ui32Vec3 &extent, const uint8_t *voxels, size_t voxelSizeBytes, RHI::ImageFormat format,
+                     RHI::ImageLayout layout, RHI::ImageUsageFlags usage, RHI::ImageFilter filter,
+                     RHI::SamplerAddressMode addressMode, uint32_t samples, bool anisotropic, bool mipmap) :
+        Image3d(Make3D(extent, format, usage, samples, anisotropic, mipmap, static_cast<uint32_t>(voxelSizeBytes)),
+                filter, addressMode, layout)
+    {
         Upload(voxels, voxelSizeBytes);
     }
 
-    void Image3d::InternalCreate()
+    void Image3d::Upload(const uint8_t *voxels, size_t voxelSize) const
     {
-        CreateImage(image, allocation, extent, format, samples, VK_IMAGE_TILING_OPTIMAL, usage,
-                    VMA_MEMORY_USAGE_GPU_ONLY, mipLevels, 1, VK_IMAGE_TYPE_3D);
-
-        CreateImageSampler(sampler, filter, addressMode, anisotropic, mipLevels);
-
-        CreateImageView(image, view, VK_IMAGE_VIEW_TYPE_3D, format, VK_IMAGE_ASPECT_COLOR_BIT, mipLevels, 0, 1, 0);
-
-        TransitionImageLayout(image, VK_IMAGE_LAYOUT_UNDEFINED, layout, VK_IMAGE_ASPECT_COLOR_BIT, mipLevels, 0, 1, 0);
+        const Ui32Vec3 &size    = description.extent;
+        const size_t totalBytes = static_cast<size_t>(size.x) * size.y * size.z * voxelSize;
+        // A 3D image is one "layer" whose depth is extent.z.
+        UploadLayers(std::span(reinterpret_cast<const std::byte *>(voxels), totalBytes), 1, 0);
     }
 
-    void Image3d::Upload(const uint8_t *voxels, size_t voxelSize)
-    {
-        const size_t totalBytes = static_cast<size_t>(extent.x) * extent.y * extent.z * voxelSize;
-
-        voxelSize_ = voxelSize;
-
-        Buffer staging(totalBytes, VK_BUFFER_USAGE_TRANSFER_SRC_BIT, VMA_MEMORY_USAGE_CPU_ONLY);
-
-        void *map;
-        staging.MapMemory(&map);
-        std::memcpy(map, voxels, totalBytes);
-        staging.UnmapMemory();
-
-        CopyBufferToImage(staging.GetBuffer(), image, extent, 1, 0);
-
-        if (mipmap && mipLevels > 1)
-            CreateMipmaps(image, extent, format, layout, mipLevels, 0, 1);
-    }
-
-    void Image3d::SetPixels3D(const uint8_t *voxels, size_t voxelSizeBytes) { Upload(voxels, voxelSizeBytes); }
+    void Image3d::SetPixels3D(const uint8_t *voxels, size_t voxelSizeBytes) const { Upload(voxels, voxelSizeBytes); }
 
 } // namespace SF::Engine

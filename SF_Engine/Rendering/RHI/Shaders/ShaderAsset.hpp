@@ -9,13 +9,8 @@ namespace SF::Engine
     public:
         std::filesystem::path shaderPath;
 
-        void Save() override
-        {
-        }
+        void Save() override {}
 
-        bool Load(std::span<const uint8_t>) override
-        {
-            return true;
-        }
+        bool Load(const InputDataVariant &) override { return true; }
     };
-}
+} // namespace SF::Engine

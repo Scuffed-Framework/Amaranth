@@ -1,71 +1,41 @@
 #include "MultiScatterLUT.hpp"
-#include <Rendering/RenderSystem.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
 
 namespace SF::Engine
 {
-    MultiScatterLUT::MultiScatterLUT(Image2d *transmittanceLUT, uint32_t w, uint32_t h)
+    MultiScatterLUT::MultiScatterLUT(Image2d *transmittanceLUT, const uint32_t w, const uint32_t h)
     {
-        texture_ = std::make_unique<Image2d>(
-            UVec2{w, h},
-            VK_FORMAT_R16G16B16A16_SFLOAT,
-            VK_IMAGE_LAYOUT_GENERAL,
-            VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
+        texture_ = std::make_unique<Image2d>(Ui32Vec2{w, h}, RHI::ImageFormat::RGBA16Float,
+                                             RHI::ImageLayout::ShaderReadOnly,
+                                             RHI::ImageUsageFlags::Storage | RHI::ImageUsageFlags::Sampled,
+                                             RHI::ImageFilter::Linear, RHI::SamplerAddressMode::ClampToEdge,
+                                             /*arrayLayers=*/0, /*samples=*/1, /*anisotropic=*/false,
+                                             /*mipmap=*/false);
 
-        pipeline_ = std::make_unique<ComputePipeline>(
-            "Shaders/Atmosphere/MultiScatterLUT.shader");
+        pipeline_ = std::make_unique<ComputePipeline>("Shaders/Atmosphere/MultiScatterLUT.shader"_asset);
+        group_    = std::make_unique<BindGroup>(*pipeline_);
 
-        descSet_ = std::make_unique<DescriptorSet>(*pipeline_);
-
-        // Keep WriteDescriptorSetInformation alive  it owns the pImageInfo pointer
-        auto info0 = transmittanceLUT->GetWriteDescriptor(
-            0, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER, std::nullopt);
-        auto info1 = texture_->GetWriteDescriptor(
-            1, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, std::nullopt);
-
-        // Patch dstSet  GetWriteDescriptor leaves it null
-        VkWriteDescriptorSet w0 = info0.GetWriteDescriptorSet();
-        VkWriteDescriptorSet w1 = info1.GetWriteDescriptorSet();
-        w0.dstSet = descSet_->GetDescriptorSet();
-        w1.dstSet = descSet_->GetDescriptorSet();
-
-        DescriptorSet::Update(std::vector<VkWriteDescriptorSet>{w0, w1});
-        // info0, info1 (and their pImageInfo memory) are still alive here
+        const RHI::BindGroupEntry entries[] = {
+                transmittanceLUT->GetBindEntry(0, RHI::DescriptorType::CombinedImageSampler),
+                texture_->GetBindEntry(1, RHI::DescriptorType::StorageImage),
+        };
+        group_->Update(entries);
     }
 
-    void MultiScatterLUT::Bake(const CommandBuffer &cmd)
+    void MultiScatterLUT::Bake()
     {
-        // On re-bake the image may already be SHADER_READ_ONLY_OPTIMAL; transition back.
-        if (baked_)
-        {
+        const Ui32Vec3 ext = texture_->GetExtent();
 
-            Image::InsertImageMemoryBarrier(
-                cmd, texture_->GetImage(),
-                VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-        }
+        RHI::MainDevice().ExecuteImmediate(
+                RHI::QueueType::Graphics,
+                [&](RHI::CommandList &cmd)
+                {
+                    Image::Barrier(cmd, *texture_, RHI::ImageLayout::ShaderReadOnly, RHI::ImageLayout::General);
 
-        pipeline_->BindPipeline(cmd);
-        descSet_->BindDescriptor(cmd);
+                    pipeline_->Bind(cmd);
+                    group_->Bind(cmd);
+                    cmd.Dispatch(ext.x, ext.y, 1); // one workgroup per texel
 
-        auto ext = texture_->GetExtent();
-        vkCmdDispatch(cmd, ext.x, ext.y, 1);
-
-        Image::InsertImageMemoryBarrier(
-            cmd,
-            texture_->GetImage(),
-            VK_ACCESS_SHADER_WRITE_BIT,
-            VK_ACCESS_SHADER_READ_BIT,
-            VK_IMAGE_LAYOUT_GENERAL,
-            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-            VK_IMAGE_ASPECT_COLOR_BIT,
-            1, 0, 1, 0);
-
-        baked_ = true;
-        texture_->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
+                    Image::Barrier(cmd, *texture_, RHI::ImageLayout::General, RHI::ImageLayout::ShaderReadOnly);
+                });
     }
-}
+} // namespace SF::Engine

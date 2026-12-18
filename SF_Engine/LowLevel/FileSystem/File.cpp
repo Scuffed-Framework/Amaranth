@@ -6,6 +6,9 @@
 #include <unistd.h>
 #include <utility>
 
+#include <Assets/ResourceFiles/ResourceSystem.hpp>
+#include <Engine/Log/Log.hpp>
+
 #ifdef _PLATFORM_WINDOWS
     #include <windows.h>
 #elif defined _PLATFORM_LINUX
@@ -13,6 +16,7 @@
     #include <cstring>
     #include <sys/mman.h>
 #endif
+
 namespace SF::Engine
 {
 
@@ -143,6 +147,8 @@ namespace SF::Engine
 
     std::vector<uint8_t> File::ReadAllBytes()
     {
+        if (m_fromRsc)
+            return m_memory;
         if (!m_isOpen && !Open(FileMode::Read))
         {
             return {};
@@ -160,6 +166,14 @@ namespace SF::Engine
 
     size_t File::Read(void *buffer, size_t size)
     {
+        if (m_fromRsc)
+        {
+            size_t n = std::min(size, m_memory.size() - m_memPos);
+            std::memcpy(buffer, m_memory.data() + m_memPos, n);
+            m_memPos += n;
+            return n;
+        }
+
         if (!m_isOpen && !Open(FileMode::Read))
         {
             return 0;
@@ -546,7 +560,7 @@ namespace SF::Engine
         return tempFile;
     }
 
-    void File::UpdateCache()
+    void File::UpdateCache() const
     {
         if (fs::exists(m_path))
         {
@@ -556,6 +570,27 @@ namespace SF::Engine
             m_cachedSize = 0;
         }
     }
+
+    static ResourceSystem *s_rs = nullptr;
+    void File::SetResourceSystem(ResourceSystem *rs) { s_rs = rs; }
+
+    File File::OpenAsset(std::string_view assetPath)
+    {
+        File f{fs::path(assetPath)};
+        if (s_rs && s_rs->IsInitialized())
+        {
+            if (auto id = s_rs->ResolveName(assetPath))
+            {
+                f.m_memory  = s_rs->ReadAsset(*id);
+                f.m_fromRsc = true;
+                f.m_isOpen  = !f.m_memory.empty();
+                return f;
+            }
+        }
+        f.Open(FileMode::Read); // dev fallback: loose file on disk
+        return f;
+    }
+
 
     // DirectoryIterator implementation
     File::DirectoryIterator::DirectoryIterator(const std::string &path)
@@ -764,7 +799,7 @@ namespace SF::Engine
             return false;
         }
 
-        const size_t fileSize = static_cast<size_t>(fileInfo.st_size);
+        const auto fileSize = static_cast<size_t>(fileInfo.st_size);
 
         if (offset > fileSize)
         {
@@ -899,9 +934,9 @@ namespace SF::Engine
                 WatchInfo info;
                 info.path          = path;
                 info.exists        = true;
-                auto ftime         = fs::last_write_time(info.path);
                 info.lastWriteTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                        ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+                        fs::last_write_time(info.path) - fs::file_time_type::clock::now() +
+                        std::chrono::system_clock::now());
                 m_watches.push_back(info);
 
                 if (recursive && fs::is_directory(path))
@@ -911,9 +946,9 @@ namespace SF::Engine
                         WatchInfo subInfo;
                         subInfo.path          = entry.path().string();
                         subInfo.exists        = true;
-                        auto ftime            = fs::last_write_time(subInfo.path);
                         subInfo.lastWriteTime = std::chrono::time_point_cast<std::chrono::system_clock::duration>(
-                                ftime - fs::file_time_type::clock::now() + std::chrono::system_clock::now());
+                                fs::last_write_time(subInfo.path) - fs::file_time_type::clock::now() +
+                                std::chrono::system_clock::now());
 
                         m_watches.push_back(subInfo);
                     }
@@ -927,9 +962,7 @@ namespace SF::Engine
 
     void FileWatcher::Unwatch(const std::string &path)
     {
-        m_watches.erase(std::remove_if(m_watches.begin(), m_watches.end(),
-                                       [&](const WatchInfo &info) { return info.path == path; }),
-                        m_watches.end());
+        std::erase_if(m_watches, [&](const WatchInfo &info) { return info.path == path; });
     }
 
     void FileWatcher::SetCallback(Callback callback) { m_callback = std::move(callback); }
@@ -989,6 +1022,39 @@ namespace SF::Engine
                 // File might have been deleted or permissions changed
             }
         }
+    }
+
+    std::optional<InputDataVariantSource> ResolveInputDataVariantSource(const InputDataVariant &in)
+    {
+        InputDataVariantSource s;
+
+        if (const auto *f = std::get_if<File *>(&in))
+        {
+            const File *file = *f;
+            if (file == nullptr || !file->Exists())
+            {
+                Log::Error("Cannot load sound buffer: file is null or missing");
+                return std::nullopt;
+            }
+            s.fromFile  = true;
+            s.path      = std::filesystem::path(file->GetFullPath()).string();
+            s.extension = std::string(file->GetExtension());
+            return s;
+        }
+
+        if (const auto *m = std::get_if<std::span<const uint8_t>>(&in))
+        {
+            if (m->empty())
+            {
+                Log::Error("Cannot load sound buffer: memory span is empty");
+                return std::nullopt;
+            }
+            s.memory = *m;
+            return s;
+        }
+
+        Log::Error("Cannot load sound buffer from void*: no size information, use a std::span<const uint8_t>");
+        return std::nullopt;
     }
 
 } // namespace SF::Engine

@@ -32,6 +32,28 @@ namespace SF::Engine
             cache_.reset();
         }
 
+        explicit AssetRef(const std::shared_ptr<T> &asset) { *this = asset; }
+
+        AssetRef &operator=(const std::shared_ptr<T> &asset)
+        {
+            if (!asset)
+            {
+                Clear();
+                return *this;
+            }
+
+            id     = asset->uuid;
+            cache_ = asset;
+            return *this;
+        }
+
+        AssetRef &operator=(const T &asset)
+        {
+            id = asset.uuid;
+            cache_.reset();
+            return *this;
+        }
+
         bool operator==(const AssetRef &other) const { return id == other.id; }
 
         // The referenced asset, or null if the id is null, missing from the project, or not a T.
@@ -50,7 +72,7 @@ namespace SF::Engine
             if (!assets)
                 return nullptr;
 
-            auto found = assets->template Find<T>(id);
+            auto found = assets->Find<T>(id);
             cache_     = found;
             return found;
         }

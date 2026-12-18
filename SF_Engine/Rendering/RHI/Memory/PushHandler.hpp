@@ -49,7 +49,8 @@ namespace SF::Engine
 
         [[nodiscard]] bool Update(const std::optional<Shader::UniformBlock> &uniformBlock);
 
-        void BindPush(const CommandBuffer &commandBuffer, const Pipeline &pipeline);
+        /// Records the push constants for the whole block (offset 0). Bind the pipeline first.
+        void BindPush(RHI::CommandList &cmd) const;
 
     private:
         bool multipipeline_;

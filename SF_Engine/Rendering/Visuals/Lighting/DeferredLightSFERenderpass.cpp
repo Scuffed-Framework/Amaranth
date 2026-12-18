@@ -1,142 +1,55 @@
 #include "DeferredLightSFERenderpass.hpp"
-#include <Rendering/RenderSystem.hpp>
+
+#include <Rendering/FrameGraph/FrameGraphPass.hpp>
+#include <Rendering/RHI/Pipelines/RenderPipelineBuilder.hpp>
 #include <Rendering/SharedSamplers.hpp>
 
 namespace SF::Engine
 {
-    //  helper lambdas
-    static VkWriteDescriptorSet WriteUBO(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
+    DeferredLightSFERenderpass::DeferredLightSFERenderpass(LightManager &lightManager) : lm_(lightManager) {}
+
+    void DeferredLightSFERenderpass::Declare(PassBuilder &b)
     {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet WriteSSBO(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet WriteImg(VkDescriptorSet d, uint32_t b, const VkDescriptorImageInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        w.pImageInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet WriteSampler(VkDescriptorSet d, uint32_t b, const VkDescriptorImageInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLER;
-        w.pImageInfo      = i;
-        return w;
+        const ResourceHandle albedo = b.Read(b.Get("gbuf_albedo"), ResourceUsage::SampledTexture);
+        const ResourceHandle normal = b.Read(b.Get("gbuf_normal"), ResourceUsage::SampledTexture);
+        const ResourceHandle pbr    = b.Read(b.Get("gbuf_pbr"), ResourceUsage::SampledTexture);
+        const ResourceHandle depth  = b.Read(b.Get("gbuf_depth"), ResourceUsage::SampledTexture);
+
+        GraphImageDesc hdr;
+        hdr.format = RHI::ImageFormat::RGBA16Float;
+        hdr_       = b.CreateColor(b.NewImage("hdr", hdr), 0, {0.0f, 0.0f, 0.0f, 1.0f});
+
+        // Fullscreen triangle: no vertex input, no depth
+        pipeline_ = RenderPipelineBuilder()
+                            .Shader("Shaders/Lighting/DeferredLight.shader")
+                            .Depth(RhiRenderPipeline::Depth::None)
+                            .CullMode(RHI::CullMode::None)
+                            .FrontFace(RHI::FrontFace::CounterClockwise)
+                            .Create(b.Targets());
+
+        RHI::BindGroupEntry sampler;
+        sampler.binding = 8;
+        sampler.type    = RHI::DescriptorType::Sampler;
+        sampler.sampler = SharedSamplers::GetLinearRepeatSampler();
+
+        bindings_ = std::make_unique<GraphBindGroup>(*pipeline_, b.Graph());
+        bindings_->Entry(lm_.GetFrameUBO().GetBindEntry(0))
+                .Entry(lm_.GetLightSSBO().GetBindEntry(1))
+                .Entry(lm_.GetLightListSSBO().GetBindEntry(2))
+                .Entry(lm_.GetLightIndexSSBO().GetBindEntry(3))
+                .Sampled(4, albedo)
+                .Sampled(5, normal)
+                .Sampled(6, pbr)
+                .Sampled(7, depth)
+                .Entry(sampler);
     }
 
-    //  ctor
-    DeferredLightSFERenderpass::DeferredLightSFERenderpass(Pipeline::Stage stage, LightManager &lightManager) :
-        EngineRenderpass(stage), lm_(lightManager)
+    void DeferredLightSFERenderpass::Execute(PassContext &ctx)
     {
-        // Fullscreen triangle : no vertex input, no depth
-        pipeline_ = std::make_unique<RhiRenderPipeline>(
-                stage, "Shaders/Lighting/DeferredLight.shader", std::vector<Shader::VertexInput>{},
-                std::vector<Shader::Define>{}, RhiRenderPipeline::Mode::Polygon, RhiRenderPipeline::Depth::None,
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE,
-                VK_FRONT_FACE_COUNTER_CLOCKWISE);
-
-        // Single descriptor set : all bindings (buffers + gbuffer textures) in one set.
-        // The textures are written lazily each frame in RefreshGBufferDescriptors().
-        descSet_ = std::make_unique<DescriptorSet>(*pipeline_);
-
-        // Write the stable buffer bindings immediately (pointers never change)
-        VkDescriptorBufferInfo frameInfo{lm_.GetFrameUBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo lightInfo{lm_.GetLightSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo listInfo{lm_.GetLightListSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo idxInfo{lm_.GetLightIndexSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-
-        DescriptorSet::Update({
-                WriteUBO(descSet_->GetDescriptorSet(), 0, &frameInfo),
-                WriteSSBO(descSet_->GetDescriptorSet(), 1, &lightInfo),
-                WriteSSBO(descSet_->GetDescriptorSet(), 2, &listInfo),
-                WriteSSBO(descSet_->GetDescriptorSet(), 3, &idxInfo),
-        });
-
-        VkDescriptorImageInfo samplerInfo{};
-        samplerInfo.sampler = SharedSamplers::GetLinearRepeatSampler();
-        DescriptorSet::Update({
-                WriteSampler(descSet_->GetDescriptorSet(), 8, &samplerInfo),
-        });
-    }
-
-    //  refresh GBuffer image descriptors
-    void DeferredLightSFERenderpass::RefreshGBufferDescriptors()
-    {
-        auto *rs     = RenderSystem::Get();
-        auto *albedo = dynamic_cast<const Image2d *>(rs->GetAttachment("gbuf_albedo"));
-        auto *normal = dynamic_cast<const Image2d *>(rs->GetAttachment("gbuf_normal"));
-        auto *pbr    = dynamic_cast<const Image2d *>(rs->GetAttachment("gbuf_pbr"));
-        auto *depth  = dynamic_cast<const ImageDepth *>(rs->GetAttachment("gbuf_depth"));
-
-        if (!albedo || !normal || !pbr || !depth)
-            return;
-        // Generation compare, not pointer compare: freed Image2d addresses get reused, so an
-        // unchanged pointer does not mean an unchanged (non-destroyed) VkImageView.
-        const uint64_t generation = rs->GetAttachmentGeneration();
-        if (generation == lastGeneration_ && albedo == lastAlbedo_ && normal == lastNormal_ && pbr == lastPbr_ &&
-            depth == lastDepth_)
-            return;
-
-        lastGeneration_ = generation;
-        lastAlbedo_     = albedo;
-        lastNormal_     = normal;
-        lastPbr_        = pbr;
-        lastDepth_      = depth;
-
-        auto imgInfo = [](const Image *img, VkImageLayout layout)
-        {
-            VkDescriptorImageInfo ii{};
-            ii.sampler     = VK_NULL_HANDLE; // SAMPLED_IMAGE : sampler comes from binding 8, not per-texture
-            ii.imageView   = img->GetView();
-            ii.imageLayout = layout;
-            return ii;
-        };
-
-        VkDescriptorImageInfo albedoII = imgInfo(albedo, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        VkDescriptorImageInfo normalII = imgInfo(normal, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        VkDescriptorImageInfo pbrII    = imgInfo(pbr, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        VkDescriptorImageInfo depthII  = imgInfo(depth, VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL);
-
-        DescriptorSet::Update({
-                WriteImg(descSet_->GetDescriptorSet(), 4, &albedoII),
-                WriteImg(descSet_->GetDescriptorSet(), 5, &normalII),
-                WriteImg(descSet_->GetDescriptorSet(), 6, &pbrII),
-                WriteImg(descSet_->GetDescriptorSet(), 7, &depthII),
-        });
-    }
-
-    //  render
-    void DeferredLightSFERenderpass::Render(const CommandBuffer &commandBuffer)
-    {
-        RefreshGBufferDescriptors();
-        pipeline_->BindPipeline(commandBuffer);
-        descSet_->BindDescriptor(commandBuffer);
-        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+        RHI::CommandList &cmd = ctx.Cmd();
+        pipeline_->Bind(cmd);
+        bindings_->Bind(cmd);
+        SharedSamplers::Bind(cmd, 1);
+        cmd.Draw(3, 1, 0, 0);
     }
 } // namespace SF::Engine

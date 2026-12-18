@@ -1,169 +1,118 @@
 #include "SharedSamplers.hpp"
-#include "RenderSystem.hpp"
+
 #include <stdexcept>
+#include <string>
 
 namespace SF::Engine
 {
-    VkSampler SharedSamplers::linearClampSampler_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::linearRepeatSampler_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::nearestClampSampler_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::nearestRepeatSampler_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::pointClampEdge_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::pointClampBorder0000_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::pointRepeat_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::linearClampBorder0000_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::linearClampBorder1111_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::pointClampBorder1111_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::linearClampEdgeMipFilter_ = VK_NULL_HANDLE;
-    VkSampler SharedSamplers::linearRepeatMipFilter_ = VK_NULL_HANDLE;
-
-    VkDescriptorSetLayout SharedSamplers::sharedSetLayout_ = VK_NULL_HANDLE;
-    VkDescriptorPool SharedSamplers::sharedSetPool_ = VK_NULL_HANDLE;
-    VkDescriptorSet SharedSamplers::sharedSet_ = VK_NULL_HANDLE;
+    namespace
+    {
+        RHI::SamplerDesc MakeDesc(RHI::ImageFilter filter, RHI::SamplerAddressMode mode, RHI::BorderColor border,
+                                  bool mipFilter)
+        {
+            RHI::SamplerDesc d;
+            d.magFilter     = filter;
+            d.minFilter     = filter;
+            d.mipmap        = mipFilter ? RHI::MipmapMode::Linear : RHI::MipmapMode::Nearest;
+            d.u = d.v = d.w = mode;
+            d.maxAnisotropy = 1.0f;
+            d.border        = border;
+            d.minLod        = 0.0f;
+            d.maxLod        = mipFilter ? 1000.0f : 0.0f; // 1000 = unclamped, like VK_LOD_CLAMP_NONE
+            return d;
+        }
+    } // namespace
 
     void SharedSamplers::CreateSamplers()
     {
-        VkDevice device = RenderSystem::Get()->GetLogicalDevice()->GetLogicalDevice();
+        using F = RHI::ImageFilter;
+        using M = RHI::SamplerAddressMode;
+        using B = RHI::BorderColor;
 
-        auto makeSampler = [&](VkFilter filter, VkSamplerAddressMode mode, VkBorderColor border,
-                               bool mipFilter) -> VkSampler
-        {
-            VkSamplerCreateInfo info{};
-            info.sType = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-            info.magFilter = filter;
-            info.minFilter = filter;
-            info.addressModeU = mode;
-            info.addressModeV = mode;
-            info.addressModeW = mode;
-            info.anisotropyEnable = VK_FALSE;
-            info.maxAnisotropy = 1.0f;
-            info.borderColor = border;
-            info.unnormalizedCoordinates = VK_FALSE;
-            info.compareEnable = VK_FALSE;
-            info.compareOp = VK_COMPARE_OP_ALWAYS;
-            info.mipmapMode = mipFilter ? VK_SAMPLER_MIPMAP_MODE_LINEAR : VK_SAMPLER_MIPMAP_MODE_NEAREST;
-            info.minLod = 0.0f;
-            info.maxLod = mipFilter ? VK_LOD_CLAMP_NONE : 0.0f;
-
-            VkSampler s = VK_NULL_HANDLE;
-            if (vkCreateSampler(device, &info, nullptr, &s) != VK_SUCCESS)
-                throw std::runtime_error("Failed to create shared sampler");
-            return s;
+        // In binding order (see the header).
+        const RHI::SamplerDesc descs[kSamplerCount] = {
+                MakeDesc(F::Nearest, M::ClampToEdge, B::OpaqueBlack, false),        // 0 point clamp-edge
+                MakeDesc(F::Nearest, M::ClampToBorder, B::TransparentBlack, false), // 1 point clamp-border 0000
+                MakeDesc(F::Nearest, M::Repeat, B::OpaqueBlack, false),             // 2 point repeat
+                MakeDesc(F::Linear, M::ClampToEdge, B::OpaqueBlack, false),         // 3 linear clamp-edge
+                MakeDesc(F::Linear, M::ClampToBorder, B::TransparentBlack, false),  // 4 linear clamp-border 0000
+                MakeDesc(F::Linear, M::Repeat, B::OpaqueBlack, false),              // 5 linear repeat
+                MakeDesc(F::Linear, M::ClampToBorder, B::OpaqueWhite, false),       // 6 linear clamp-border 1111
+                MakeDesc(F::Nearest, M::ClampToBorder, B::OpaqueWhite, false),      // 7 point clamp-border 1111
+                MakeDesc(F::Linear, M::ClampToEdge, B::OpaqueBlack, true),          // 8 linear clamp-edge + mips
+                MakeDesc(F::Linear, M::Repeat, B::OpaqueBlack, true),               // 9 linear repeat + mips
         };
+
+        RHI::Device &dev = RHI::MainDevice();
 
         try
         {
-            linearClampSampler_ = makeSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_BORDER_COLOR_INT_OPAQUE_BLACK, false);
-            linearRepeatSampler_ = makeSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_BORDER_COLOR_INT_OPAQUE_BLACK, false);
-            nearestClampSampler_ = makeSampler(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_BORDER_COLOR_INT_OPAQUE_BLACK, false);
-            nearestRepeatSampler_ = makeSampler(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_BORDER_COLOR_INT_OPAQUE_BLACK, false);
+            for (uint32_t i = 0; i < kSamplerCount; ++i)
+            {
+                auto s = dev.CreateSampler(descs[i]);
+                if (!s)
+                    throw std::runtime_error(std::string("Failed to create shared sampler: ") +
+                                             RHI::ToString(s.error()));
+                samplers_[i] = *s;
+            }
 
-            pointClampEdge_ = nearestClampSampler_;
-            pointClampBorder0000_ = makeSampler(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, false);
-            pointRepeat_ = nearestRepeatSampler_;
-            linearClampBorder0000_ = makeSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_BORDER_COLOR_FLOAT_TRANSPARENT_BLACK, false);
-            linearClampBorder1111_ = makeSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, false);
-            pointClampBorder1111_ = makeSampler(VK_FILTER_NEAREST, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_BORDER, VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE, false);
-            linearClampEdgeMipFilter_ = makeSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_CLAMP_TO_EDGE, VK_BORDER_COLOR_INT_OPAQUE_BLACK, true);
-            linearRepeatMipFilter_ = makeSampler(VK_FILTER_LINEAR, VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_BORDER_COLOR_INT_OPAQUE_BLACK, true);
-        }
-        catch (...)
+            std::array<RHI::BindLayoutEntry, kSamplerCount> entries{};
+            for (uint32_t i = 0; i < kSamplerCount; ++i)
+            {
+                entries[i].binding = i;
+                entries[i].type    = RHI::DescriptorType::Sampler;
+                entries[i].count   = 1;
+                entries[i].stages  = RHI::ShaderStage::All; // used from compute + fragment shaders alike
+            }
+            RHI::BindLayoutDesc layoutDesc;
+            layoutDesc.entries   = entries;
+            layoutDesc.debugName = "SharedSamplers.Layout";
+            auto layout          = dev.CreateBindLayout(layoutDesc);
+            if (!layout)
+                throw std::runtime_error(std::string("Failed to create shared sampler layout: ") +
+                                         RHI::ToString(layout.error()));
+            layout_ = *layout;
+
+            std::array<RHI::BindGroupEntry, kSamplerCount> writes{};
+            for (uint32_t i = 0; i < kSamplerCount; ++i)
+            {
+                writes[i].binding = i;
+                writes[i].type    = RHI::DescriptorType::Sampler;
+                writes[i].sampler = samplers_[i];
+            }
+            RHI::BindGroupDesc groupDesc;
+            groupDesc.layout    = layout_;
+            groupDesc.entries   = writes;
+            groupDesc.debugName = "SharedSamplers.Group";
+            auto group          = dev.CreateBindGroup(groupDesc);
+            if (!group)
+                throw std::runtime_error(std::string("Failed to create shared sampler group: ") +
+                                         RHI::ToString(group.error()));
+            group_ = *group;
+        } catch (...)
         {
             DestroySamplers();
             throw;
         }
-
-        CreateSharedSamplerDescriptorSet();
     }
 
-    void SharedSamplers::CreateSharedSamplerDescriptorSet()
-    {
-        VkDevice device = RenderSystem::Get()->GetLogicalDevice()->GetLogicalDevice();
-
-        VkDescriptorSetLayoutBinding bindings[10]{};
-        for (uint32_t i = 0; i < 10; ++i)
-        {
-            bindings[i].binding = i;
-            bindings[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-            bindings[i].descriptorCount = 1;
-            bindings[i].stageFlags = VK_SHADER_STAGE_ALL; // used from compute + fragment shaders alike
-        }
-
-        VkDescriptorSetLayoutCreateInfo layoutInfo{};
-        layoutInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        layoutInfo.bindingCount = 10;
-        layoutInfo.pBindings = bindings;
-        RenderSystem::CheckVkResult(vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &sharedSetLayout_));
-
-        VkDescriptorPoolSize poolSize{VK_DESCRIPTOR_TYPE_SAMPLER, 10};
-        VkDescriptorPoolCreateInfo poolInfo{};
-        poolInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.maxSets = 1;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes = &poolSize;
-        RenderSystem::CheckVkResult(vkCreateDescriptorPool(device, &poolInfo, nullptr, &sharedSetPool_));
-
-        VkDescriptorSetAllocateInfo allocInfo{};
-        allocInfo.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
-        allocInfo.descriptorPool = sharedSetPool_;
-        allocInfo.descriptorSetCount = 1;
-        allocInfo.pSetLayouts = &sharedSetLayout_;
-        RenderSystem::CheckVkResult(vkAllocateDescriptorSets(device, &allocInfo, &sharedSet_));
-
-        VkSampler samplersInOrder[10] = {
-            pointClampEdge_, pointClampBorder0000_, pointRepeat_, linearClampSampler_,
-            linearClampBorder0000_, linearRepeatSampler_, linearClampBorder1111_,
-            pointClampBorder1111_, linearClampEdgeMipFilter_, linearRepeatMipFilter_};
-
-        VkDescriptorImageInfo imageInfos[10]{};
-        VkWriteDescriptorSet writes[10]{};
-        for (uint32_t i = 0; i < 10; ++i)
-        {
-            imageInfos[i].sampler = samplersInOrder[i];
-            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            writes[i].dstSet = sharedSet_;
-            writes[i].dstBinding = i;
-            writes[i].descriptorCount = 1;
-            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_SAMPLER;
-            writes[i].pImageInfo = &imageInfos[i];
-        }
-        vkUpdateDescriptorSets(device, 10, writes, 0, nullptr);
-    }
-
-    void SharedSamplers::BindSharedSamplerSet(const CommandBuffer &cmd, VkPipelineLayout pipelineLayout,
-                                              VkPipelineBindPoint bindPoint, uint32_t setIndex)
-    {
-        assert(cmd.GetCommandBuffer() != VK_NULL_HANDLE);
-        assert(pipelineLayout != VK_NULL_HANDLE);
-        assert(sharedSet_ != VK_NULL_HANDLE);
-
-        vkCmdBindDescriptorSets(cmd.GetCommandBuffer(), bindPoint, pipelineLayout, setIndex, 1, &sharedSet_, 0, nullptr);
-    }
+    void SharedSamplers::Bind(RHI::CommandList &cmd, uint32_t setIndex) { cmd.BindGroup(setIndex, group_); }
 
     void SharedSamplers::DestroySamplers()
     {
-        VkDevice device = RenderSystem::Get()->GetLogicalDevice()->GetLogicalDevice();
-
-        vkDestroyDescriptorPool(device, sharedSetPool_, nullptr); // also frees sharedSet_
-        vkDestroyDescriptorSetLayout(device, sharedSetLayout_, nullptr);
-        sharedSetPool_ = VK_NULL_HANDLE;
-        sharedSetLayout_ = VK_NULL_HANDLE;
-        sharedSet_ = VK_NULL_HANDLE;
-
-        vkDestroySampler(device, linearClampSampler_, nullptr);
-        vkDestroySampler(device, linearRepeatSampler_, nullptr);
-        vkDestroySampler(device, nearestClampSampler_, nullptr);
-        vkDestroySampler(device, nearestRepeatSampler_, nullptr);
-        vkDestroySampler(device, pointClampBorder0000_, nullptr);
-        vkDestroySampler(device, linearClampBorder0000_, nullptr);
-        vkDestroySampler(device, linearClampBorder1111_, nullptr);
-        vkDestroySampler(device, pointClampBorder1111_, nullptr);
-        vkDestroySampler(device, linearClampEdgeMipFilter_, nullptr);
-        vkDestroySampler(device, linearRepeatMipFilter_, nullptr);
-
-        linearClampSampler_ = linearRepeatSampler_ = nearestClampSampler_ = nearestRepeatSampler_ = VK_NULL_HANDLE;
-        pointClampEdge_ = pointClampBorder0000_ = pointRepeat_ = VK_NULL_HANDLE;
-        linearClampBorder0000_ = linearClampBorder1111_ = pointClampBorder1111_ = VK_NULL_HANDLE;
-        linearClampEdgeMipFilter_ = linearRepeatMipFilter_ = VK_NULL_HANDLE;
+        if (RHI::HasMainDevice())
+        {
+            RHI::Device &dev = RHI::MainDevice();
+            if (group_)
+                dev.Destroy(group_);
+            if (layout_)
+                dev.Destroy(layout_);
+            for (const RHI::RhiSampler s: samplers_)
+                if (s)
+                    dev.Destroy(s);
+        }
+        group_  = {};
+        layout_ = {};
+        samplers_.fill({});
     }
-}
+} // namespace SF::Engine

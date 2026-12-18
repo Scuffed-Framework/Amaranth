@@ -1,68 +1,40 @@
 #include "FullscreenPass.hpp"
-#include <Engine/Log/Log.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
-#include <Rendering/RHI/Images/Image.hpp>
-#include <Rendering/RenderSystem.hpp>
+
+#include <Rendering/RHI/Pipelines/RenderPipelineBuilder.hpp>
+#include <Rendering/SharedSamplers.hpp>
 
 namespace SF::Engine
 {
-    FullscreenPass::FullscreenPass(Pipeline::Stage stage, std::string sourceAttachment,
-                                   const std::filesystem::path &shaderPath) :
-        EngineRenderpass(stage), sourceAttachment_(std::move(sourceAttachment))
+    FullscreenPass::FullscreenPass(std::string sourceImage, std::filesystem::path shaderPath) :
+        sourceImage_(std::move(sourceImage)), shaderPath_(std::move(shaderPath))
     {
-        pipeline_ =
-                std::make_unique<RhiRenderPipeline>(stage, shaderPath, std::vector<Shader::VertexInput>{}, // no VBO
-                                                    std::vector<Shader::Define>{}, RhiRenderPipeline::Mode::Polygon,
-                                                    RhiRenderPipeline::Depth::None, // fullscreen pass never needs depth
-                                                    VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_FILL,
-                                                    VK_CULL_MODE_NONE, // single wound triangle, no culling
-                                                    VK_FRONT_FACE_COUNTER_CLOCKWISE, false);
-
-        descriptorSet_ = std::make_unique<DescriptorSet>(*pipeline_);
     }
 
-    void FullscreenPass::Render(const CommandBuffer &commandBuffer)
+    void FullscreenPass::Declare(PassBuilder &b)
     {
-        // Resolve the source attachment from the global attachment map.
-        auto *renderSystem  = RenderSystem::Get();
-        auto *srcDescriptor = renderSystem->GetAttachment(sourceAttachment_);
-        auto *srcImage      = dynamic_cast<const Image2d *>(srcDescriptor);
+        const ResourceHandle source = b.Read(b.Get(sourceImage_), ResourceUsage::SampledTexture);
 
-        if (!srcImage)
-        {
-            // Attachment not yet available (e.g. first frame) : skip silently.
-            return;
-        }
+        // Writing the backbuffer makes this pass a cull root. Declared before the pipeline is built so Targets()
+        // carries the backbuffer format.
+        b.WriteColor(b.Backbuffer(), 0);
 
-        // Only rewrite the descriptor set when the backing image changes
-        // (avoids redundant Vulkan descriptor writes every frame).
-        const uint64_t generation = renderSystem->GetAttachmentGeneration();
-        if (srcImage != lastBoundImage_ || generation != lastGeneration_)
-        {
-            lastBoundImage_ = srcImage;
-            lastGeneration_ = generation;
+        pipeline_ = RenderPipelineBuilder()
+                            .Shader(shaderPath_)
+                            .Depth(RhiRenderPipeline::Depth::None)
+                            .CullMode(RHI::CullMode::None) // single wound triangle
+                            .FrontFace(RHI::FrontFace::CounterClockwise)
+                            .Blend(RhiRenderPipeline::Blend::Opaque)
+                            .Create(b.Targets());
 
-            VkDescriptorImageInfo imageInfo{};
-            imageInfo.sampler     = srcImage->GetSampler();
-            imageInfo.imageView   = srcImage->GetView();
-            imageInfo.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
+        bindings_ = std::make_unique<GraphBindGroup>(*pipeline_, b.Graph());
+        bindings_->SampledWith(1, source, SharedSamplers::GetLinearClampSampler(), RHI::ImageLayout::ShaderReadOnly);
+    }
 
-            VkWriteDescriptorSet write{};
-            write.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-            write.dstSet          = descriptorSet_->GetDescriptorSet();
-            write.dstBinding      = 1; // matches "binding = 1" in the shader
-            write.dstArrayElement = 0;
-            write.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-            write.descriptorCount = 1;
-            write.pImageInfo      = &imageInfo;
-
-            DescriptorSet::Update({write});
-        }
-
-        pipeline_->BindPipeline(commandBuffer);
-        descriptorSet_->BindDescriptor(commandBuffer);
-
-        // Draw the fullscreen triangle : 3 vertices, no index/vertex buffers.
-        vkCmdDraw(commandBuffer, 3, 1, 0, 0);
+    void FullscreenPass::Execute(PassContext &ctx)
+    {
+        RHI::CommandList &cmd = ctx.Cmd();
+        pipeline_->Bind(cmd);
+        bindings_->Bind(cmd);
+        cmd.Draw(3, 1, 0, 0);
     }
 } // namespace SF::Engine

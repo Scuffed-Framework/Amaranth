@@ -42,31 +42,25 @@ find_package(volk CONFIG REQUIRED)
 find_package(VulkanHeaders CONFIG REQUIRED)
 find_package(VulkanMemoryAllocator CONFIG REQUIRED)
 find_package(fmt CONFIG REQUIRED)
-find_package(PNG REQUIRED)
 find_package(ZLIB REQUIRED)
 find_package(spdlog CONFIG REQUIRED)
 find_package(spirv-reflect-static CONFIG REQUIRED)
 find_package(utf8cpp CONFIG QUIET) # header-only, may not generate a config file
-find_package(libraw CONFIG REQUIRED)
 find_package(plutosvg CONFIG REQUIRED)
-find_package(tinyexr CONFIG REQUIRED)
-find_package(openfbx REQUIRED)
-find_package(WebP CONFIG REQUIRED) # Conan libwebp -> WebP-config.cmake, targets WebP::*
-find_package(TinyOBJLoader REQUIRED)
-find_package(opusfile REQUIRED)
-find_package(fastgltf REQUIRED)
 find_package(libsvtav1 REQUIRED)
 find_package(dav1d REQUIRED)
 find_package(libvpx REQUIRED)
 find_package(webm REQUIRED)
 find_package(OpenAPV REQUIRED)
 find_package(openh264 REQUIRED)
-find_package(TIFF REQUIRED)
 find_package(mimalloc REQUIRED)
 find_package(Angelscript REQUIRED)
 find_package(Tracy REQUIRED)
 find_package(lz4 REQUIRED)
 find_package(zstd REQUIRED)
+find_package(yaml-cpp REQUIRED)
+find_package(OpenImageIO REQUIRED CONFIG)
+find_package(OpenColorIO CONFIG REQUIRED)
 
 #
 # Sources
@@ -248,32 +242,25 @@ target_link_libraries(SF_Engine PUBLIC
         volk::volk
         GPUOpen::VulkanMemoryAllocator
         fmt::fmt
-        PNG::PNG
         ZLIB::ZLIB
         spdlog::spdlog
         spirv-reflect-static
         box3d::box3d
-        libraw::libraw
-        openfbx::openfbx
-        tinyobjloader::tinyobjloader
         plutosvg::plutosvg
-        tinyexr::tinyexr
-        WebP::webp
-        WebP::webpdemux
-        fastgltf::fastgltf
-        opusfile::opusfile
         libsvtav1::encoder
         libvpx::libvpx
         dav1d::dav1d
         webm::webm
         openapv::openapv
         openh264::openh264
-        TIFF::TIFF
         mimalloc-static
         Angelscript::angelscript
         Tracy::TracyClient
         LZ4::lz4_static
         zstd::libzstd_static
+        OpenImageIO::OpenImageIO
+        yaml-cpp::yaml-cpp
+        OpenColorIO::OpenColorIO
 )
 
 if (TARGET SDL3::SDL3-shared)

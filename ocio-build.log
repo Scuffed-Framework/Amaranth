@@ -1,0 +1,337 @@
+
+======== Input profiles ========
+Profile host:
+[settings]
+arch=x86_64
+build_type=Debug
+compiler=gcc
+compiler.cppstd=gnu20
+compiler.libcxx=libstdc++11
+compiler.version=16
+os=Linux
+
+Profile build:
+[settings]
+arch=x86_64
+build_type=Release
+compiler=gcc
+compiler.cppstd=gnu20
+compiler.libcxx=libstdc++11
+compiler.version=16
+os=Linux
+
+
+======== Computing dependency graph ========
+Graph root
+    conanfile.py (SF Engine/1.0.0): /ScuffedFramework/scuffed-framework-game-engine/conanfile.py
+Requirements
+    angelscript/2.39.0#eea8be3626ea5f7bb101e7f8a2597e45 - Cache
+    assimp/6.0.6#f31d03f80fec2cc2e318cb96cc499a66 - Cache
+    brotli/1.2.1#edc0b7d57e13bfb675278fdf511971b0 - Cache
+    bzip2/1.0.8#c470882369c2d95c5c77e970c0c7e321 - Cache
+    cpuinfo/cci.20251210#d736780a00f0de0e0638b2b0cd88845d - Cache
+    dav1d/1.5.4#001b758cfd88fd816b286e09e686dd5c - Cache
+    egl/system#9d33d024a47d4b3fec1d0fcc7cb2717f - Cache
+    expat/2.9.0#d8fe89abde19fe45a0e9daaae3b5114e - Cache
+    fmt/10.2.1#15db2a3ea0646365bf05a6f50369ac59 - Cache
+    freetype/2.15.0#0f0c86e212ae787ef3d7dab7db43fad1 - Cache
+    giflib/5.2.2#b445ec67bae61a96ddf0fa5614afde18 - Cache
+    glm/cci.20230113#c9c89bea128786a245028f0cb4c1936d - Cache
+    highway/1.1.0#e89ce426fefcd69653febdcde91a026c - Cache
+    imath/3.2.3#cc0e7c770d676540e822ca69b05dd169 - Cache
+    jasper/4.0.0#abaf9d1bb57352b6b43771abf8f554aa - Cache
+    lcms/2.16#803222ca149d2e07e9c0ab32342e47e6 - Cache
+    libalsa/1.2.10#e64d5e1ced869a2f676145bab4f4a181 - Cache
+    libdeflate/1.27#efe9469c12a5bf52e791eaab6f7875dd - Cache
+    libffi/3.4.8#a045c00fb26779635e3bed40e80c5254 - Cache
+    libiconv/1.17#9923bc6dc6f106646d6967e0039a5ada - Cache
+    libjpeg/9f#8b1b89da851ad9172565c35f14e23c4c - Cache
+    libjxl/0.13.0#6aa90066dfcf86662968d4cd7c951553 - Cache
+    libpng/1.6.42#df487b07ca898d97bf3fad8988639c67 - Cache
+    libraw/0.22.3#0b2dd7a14eed49fdce75252869768d33 - Cache
+    libsodium/cci.20220430#2f492f08399e1594214fb5e0268a528e - Cache
+    libsquish/1.15#7f943e7d0ee7fc638d554d7a470a5f6c - Cache
+    libsvtav1/2.2.1#4cd1c21922d1639d71d62117b1a5a864 - Cache
+    libtiff/4.7.0#56b4a04bde8e1541c43a0c4f24a3eb75 - Cache
+    libudev/system#eceaa80bb6d44ba7a70315033d70d75a - Cache
+    libultrahdr/2.0.2#aa50aad0375d546e50596cf9bfb14165 - Cache
+    libvpx/1.16.0#d47ad96ffbad4587c56854530f7ad68f - Cache
+    libwebm/1.0.0.32#1809cbb89952cc42e43b4a1f7c2f4f2e - Cache
+    libwebp/1.6.0#eb5f8e35fc95980e32b5544a33a270b4 - Cache
+    libxml2/2.12.5#e7454e025753de10fd7b55cca639e34d - Cache
+    lz4/1.11.1#44978547c7e059b02fdda32167d7ea9f - Cache
+    mimalloc/3.6.1#c830b857c87afb2592c86782ce49826a - Cache
+    minizip-ng/4.2.1#61fc65e7b4ecff3d903946f9d534c50a - Cache
+    ogg/1.3.5#e8186fe05ebe9f8e706fa4bde2164d12 - Cache
+    openal-soft/1.24.3#0f2e117218b8294276a3c56fa57d3bec - Cache
+    openapv/1.1.3.0#6456408ff3366a59f116ac396ce854f8 - Cache
+    opencolorio/2.6.0a#94203f14e0cb2a39a0bf30d327db4c5e - Cache
+    openexr/3.5.5#43bc68f2dd471bbfc2464687249d32a7 - Cache
+    openh264/2.6.0#4534089daeda770cfb605220c6f5256b - Cache
+    openimageio/3.2.3.0#6259c256f7b75cfd2b1af7501a9cb5ed - Cache
+    openjpeg/2.5.4#372fbc2b4348d45ab0c0a62a8475dc2f - Cache
+    openjph/0.33.0#41609296d128f80c263b8b947e2d9381 - Cache
+    openssl/3.6.5#3c1311f37543e7140f33fe5989f315c2 - Cache
+    opus/1.6.1#7e0197357d52694054095d4c9a3afc10 - Cache
+    opusfile/0.12#6afbec564a0d56e2c01ec0b09bc99553 - Cache
+    plutosvg/0.0.8#a36ef24c5b7b0dcab277dcd0f3b5683a - Cache
+    plutovg/1.3.3#95e0e6c6c8525ffc0652c4d1198811ae - Cache
+    ptex/2.4.2#ba6a60f9dabd40f83df6dafa24e014e9 - Cache
+    pystring/1.1.4#ca23c56b96bc4310ae2b3d7e215bf9a3 - Cache
+    sdl/3.4.18#8947df5ad59305c990a20c5a159480d4 - Cache
+    spdlog/1.13.0#d301f3e380dc9fcb1a3b57f5e22e9bd8 - Cache
+    spirv-cross/1.4.313.0#95a62f080514b76f1dc9c5ff6e4ca7a3 - Cache
+    spirv-headers/1.4.313.0#1b4e8677b145751d3c0fd6388205a525 - Cache
+    spirv-reflect/1.4.313.0#4d45b1cf2c5f84e76afaaf834f072ef5 - Cache
+    tracy/0.15#3f09b70f75696eb3c8accb593ff1397c - Cache
+    tsl-robin-map/1.4.0#5589ce7c75f1036d5dde91b744817cd5 - Cache
+    volk/1.4.313.0#f7e625ebbfdc50ff310566afb808a94e - Cache
+    vulkan-headers/1.4.313.0#025959bb82ad571fde2cc4de1823ce67 - Cache
+    vulkan-loader/1.4.313.0#7c6ffad754f94cc11f946badcf0a5034 - Cache
+    vulkan-memory-allocator/3.0.1#26cced541c90dff13aeabb74be316cad - Cache
+    wayland/1.24.0#ac40d5647b1ce948e185c1a849f63cb6 - Cache
+    xkbcommon/1.6.0#a66a2c7f73998ec9c99b38abc521b145 - Cache
+    xkeyboard-config/system#74aea985b91f987b93b220b44963d7ed - Cache
+    xorg/system#87ea3cbfa907ff490f4ece2f5fa3dbb9 - Cache
+    xz_utils/5.8.4#8f8f25b0e4c422a4469a6f7ead5b355c - Cache
+    yaml-cpp/0.8.0#1aa371213f0307605d88ad5445581aff - Cache
+    zlib/1.3.1#cac0f6daea041b0ccf42934163defb20 - Cache
+    zstd/1.6.0#ad6c506403c552ffd7b5fb66b3fd41ae - Cache
+Build requirements
+    autoconf/2.71#51077f068e61700d65bb05541ea1e4b0 - Cache
+    automake/1.16.5#b91b7c384c3deaa9d535be02da14d04f - Cache
+    bison/3.8.2#3a45a2c96da8e866d7c3e35855bae257 - Cache
+    cmake/3.31.12#173a926abc2b77f03c826b6fd6539426 - Cache
+    cmake/4.4.2#8a0d360635c870b1d5c675489ee25074 - Cache
+    expat/2.9.0#d8fe89abde19fe45a0e9daaae3b5114e - Cache
+    flex/2.6.4#efa781fc5088b47c895bd4eef6911f2e - Cache
+    gnu-config/cci.20210814#466e9d4d7779e1c142443f7ea44b4284 - Cache
+    libffi/3.4.8#a045c00fb26779635e3bed40e80c5254 - Cache
+    libiconv/1.17#9923bc6dc6f106646d6967e0039a5ada - Cache
+    libtool/2.4.7#14e7739cc128bc1623d2ed318008e47e - Cache
+    libxml2/2.12.5#e7454e025753de10fd7b55cca639e34d - Cache
+    m4/1.4.19#1727f439cf74e83826ec96d0b4904eee - Cache
+    meson/1.10.2#9d2d10681fe7fe61c788c58626c89b25 - Cache
+    nasm/2.16.01#31e26f2ee3c4346ecd347911bd126904 - Cache
+    nasm/3.01#2bdb6da23c3fb568ef4dab4d90405742 - Cache
+    ninja/1.13.2#c8c5dc2a52ed6e4e42a66d75b4717ceb - Cache
+    pkgconf/2.0.3#c7ba7fd1d7d22534ee070ae60ed79604 - Cache
+    pkgconf/2.1.0#21f96520faf7660b99f872e956d2ac13 - Cache
+    pkgconf/2.5.1#93c2051284cba1279494a43a4fcfeae2 - Cache
+    wayland/1.24.0#ac40d5647b1ce948e185c1a849f63cb6 - Cache
+    wayland-protocols/1.45#79bbdf84ebb0fcc3353686529e0a2322 - Cache
+    yasm/1.3.0#c0bc84844465e1cd7850c820ad5b09b6 - Cache
+    zlib/1.3.1#cac0f6daea041b0ccf42934163defb20 - Cache
+Resolved version ranges
+    bison/[>=3.8.2 <4]: bison/3.8.2
+    cmake/[>=3.16 <5]: cmake/4.4.2
+    cmake/[>=3.16]: cmake/4.4.2
+    cmake/[>=3.17.2 <4.0]: cmake/3.31.12
+    cmake/[>=3.17]: cmake/4.4.2
+    cmake/[>=3.18]: cmake/4.4.2
+    cmake/[>=3.19]: cmake/4.4.2
+    cmake/[>=3.21]: cmake/4.4.2
+    cmake/[>=3.22 <5]: cmake/4.4.2
+    cmake/[>=3.22]: cmake/4.4.2
+    cmake/[>=3.24 <4]: cmake/3.31.12
+    cmake/[>=3.24]: cmake/4.4.2
+    cpuinfo/[>=cci.20231129]: cpuinfo/cci.20251210
+    expat/[>=2.6.2 <3]: expat/2.9.0
+    giflib/[>=5.2.1 <6]: giflib/5.2.2
+    imath/[>3.1.9 <4]: imath/3.2.3
+    jasper/[>=4.0.0 <5]: jasper/4.0.0
+    lcms/[>=2.16 <3]: lcms/2.16
+    libdeflate/[>=1.19 <2]: libdeflate/1.27
+    libffi/[>=3.4.4 <4]: libffi/3.4.8
+    libjxl/[>=0.11.1 <0.14]: libjxl/0.13.0
+    libpng/[>=1.6 <2]: libpng/1.6.42
+    libraw/[>=0.21.4 <1]: libraw/0.22.3
+    libultrahdr/[>=1.4.0 <3]: libultrahdr/2.0.2
+    libwebp/[>=1.3.2 <2]: libwebp/1.6.0
+    libxml2/[>=2.12.5 <3]: libxml2/2.12.5
+    meson/[>=1.2.1 <2]: meson/1.10.2
+    meson/[>=1.2.2 <2]: meson/1.10.2
+    meson/[>=1.2.3 <2]: meson/1.10.2
+    meson/[>=1.3.1 <2]: meson/1.10.2
+    meson/[>=1.3.2 <2]: meson/1.10.2
+    meson/[>=1.4.0 <2]: meson/1.10.2
+    meson/[>=1.4.1 <2]: meson/1.10.2
+    minizip-ng/[>=4.0.5 <5]: minizip-ng/4.2.1
+    nasm/[*]: nasm/3.01
+    ninja/[>=1.10.2 <2]: ninja/1.13.2
+    openexr/[>=3.2.3 <4]: openexr/3.5.5
+    openjpeg/[>=2.5.2 <3]: openjpeg/2.5.4
+    openjph/[>=0.32.0 <1]: openjph/0.33.0
+    openssl/[>=1.1 <4]: openssl/3.6.5
+    opus/[>=1.4 <2]: opus/1.6.1
+    pkgconf/[>=2.1.0 <3]: pkgconf/2.5.1
+    pkgconf/[>=2.1 <3]: pkgconf/2.5.1
+    pkgconf/[>=2.2 <3]: pkgconf/2.5.1
+    plutovg/[>=1.0.0 <2]: plutovg/1.3.3
+    ptex/[>=2.4.2 <3]: ptex/2.4.2
+    tsl-robin-map/[>=1.2.1 <2]: tsl-robin-map/1.4.0
+    wayland/[>=1.22 <2-]: wayland/1.24.0
+    wayland-protocols/[^1.33]: wayland-protocols/1.45
+    xz_utils/[>=5.4.5 <6]: xz_utils/5.8.4
+    zlib/[>=1.2.11 <2]: zlib/1.3.1
+Overrides
+    zlib/[>=1.2.11 <2]: ['zlib/1.3.1']
+    zlib/[>=1.2.10 <2]: ['zlib/1.3.1#cac0f6daea041b0ccf42934163defb20']
+    brotli/[>=1.1.1 <2]: ['brotli/1.2.1']
+    freetype/[>=2.13.2 <3]: ['freetype/2.15.0']
+    libjpeg/[>=9e]: ['libjpeg/9f']
+    libtiff/[>=4.6.0 <5]: ['libtiff/4.7.0']
+    libjpeg/[>=9f]: ['libjpeg/9f']
+    zstd/[>=1.5 <1.6]: ['zstd/1.6.0']
+    zstd/[>=1.5.5 <2]: ['zstd/1.6.0#ad6c506403c552ffd7b5fb66b3fd41ae']
+
+======== Computing necessary packages ========
+Connecting to remote 'conancenter' anonymously
+openjph/0.33.0: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+openexr/3.5.5: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+opencolorio/2.6.0a: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+opusfile/0.12: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+plutosvg/0.0.8: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+wayland/1.24.0: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+wayland/1.24.0: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+wayland/1.24.0: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+opencolorio/2.6.0a: Main binary package '9f3abf6b0b8d2c1ebf62051173a711b6ace76915' missing
+opencolorio/2.6.0a: Checking 11 compatible configurations
+opencolorio/2.6.0a: Compatible configurations not found in cache, checking servers
+opencolorio/2.6.0a: 'e6ffdcf37b123e0aba315cb5f9219e7a4e45a3cf': compiler.cppstd=11
+opencolorio/2.6.0a: '8422a8de17e72bc44c9fcad8bdce7c9c3f3c7aeb': compiler.cppstd=gnu11
+opencolorio/2.6.0a: 'acbd23dde195dbbc54c595a7b407c4c7f5c71370': compiler.cppstd=14
+opencolorio/2.6.0a: '827c99fb5ccaf4f411b8876d931e3df498bc0eff': compiler.cppstd=gnu14
+opencolorio/2.6.0a: '31ed492ef4feb933e8fcc63f4af7101de1ce2b8f': compiler.cppstd=17
+opencolorio/2.6.0a: '329935533334e3a9df80c2fcee582acc04dcb0a0': compiler.cppstd=gnu17
+opencolorio/2.6.0a: 'c440c22b91a7358f82a769914693e376eb745af5': compiler.cppstd=20
+opencolorio/2.6.0a: '1e95f686a4023d1ae25305cd7dd4f2e44b67c9d3': compiler.cppstd=23
+opencolorio/2.6.0a: 'de5cd7f2c26f054c2b656312298452acf10e9a4e': compiler.cppstd=gnu23
+opencolorio/2.6.0a: '1dd8dc3b68dc7714e8cc32aefc1164e78f125a75': compiler.cppstd=26
+opencolorio/2.6.0a: '4d9267bc5a74a7ed2ecf3afb86f9fb04ca7d1442': compiler.cppstd=gnu26
+opencolorio/2.6.0a: No compatible configuration found
+openimageio/3.2.3.0: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+xkbcommon/1.6.0: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+sdl/3.4.18: WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+
+A new experimental approach for binary compatibility detection is available.
+    Enable it by setting the core.graph:compatibility_mode=optimized conf
+    and get improved performance when querying multiple compatible binaries in remotes.
+
+conanfile.py (SF Engine/1.0.0): WARN: risk: Transitive dependencies with 'headers=False' effect in 'package_id' is not necessary and suboptimal. Use required_conan_version='>=2.28' to activate it
+Requirements
+    angelscript/2.39.0#eea8be3626ea5f7bb101e7f8a2597e45:e4789007d2d5a8dd834220688d333cb62bbcc4aa#4bee8b0e124f02788ce5c00038b0db44 - Cache
+    assimp/6.0.6#f31d03f80fec2cc2e318cb96cc499a66:7dad2d87f36a684ee7a6993f0f6e62f51b43629b#070ae86fbc4f00bfbf44a3a3ac45e7d6 - Cache
+    brotli/1.2.1#edc0b7d57e13bfb675278fdf511971b0:300d793b54405cc98e85b51c8393675161a06be8#b93f93f591ba3c6dd04d073aa1fa8015 - Cache
+    bzip2/1.0.8#c470882369c2d95c5c77e970c0c7e321:98ef21f80fc261decff70a832cf7befcd85a444c#2d6f0edac69c266dff2b90f854d65099 - Cache
+    cpuinfo/cci.20251210#d736780a00f0de0e0638b2b0cd88845d:e4e0729e8d97d2ed181ac86782ef4e7c5e9452de#322f93fe23d1d8a47889ebe2439c50af - Cache
+    dav1d/1.5.4#001b758cfd88fd816b286e09e686dd5c:ac205687cefe05ecf19bb88505e3854ea3ddb654#517f2420f3df94582fdbe83e70f80d50 - Cache
+    egl/system#9d33d024a47d4b3fec1d0fcc7cb2717f:da39a3ee5e6b4b0d3255bfef95601890afd80709#0ba8627bd47edc3a501e8f0eb9a79e5e - Cache
+    expat/2.9.0#d8fe89abde19fe45a0e9daaae3b5114e:894fb4224726176ab0d9629b3773a222215b71df#9d990e44ed01e8d1a9929cacc95e1c0c - Cache
+    fmt/10.2.1#15db2a3ea0646365bf05a6f50369ac59:748c781e64fe03deb015349273aad7391b58bc10#cc7c94fc0d75dde9cedd679e8081641a - Cache
+    freetype/2.15.0#0f0c86e212ae787ef3d7dab7db43fad1:b530b41f5be5ad008e32d7811d3490afb0076bb1#7217238f832afce28c16b3a319ce6527 - Cache
+    giflib/5.2.2#b445ec67bae61a96ddf0fa5614afde18:3bcbe9998b4d86e0713dbd6338d8b2804d56a237#6c21340197893cc47072b126f6ba3ed1 - Cache
+    glm/cci.20230113#c9c89bea128786a245028f0cb4c1936d:da39a3ee5e6b4b0d3255bfef95601890afd80709#6e0f3e7e82ccc211e8cc3c012d8c42ef - Cache
+    highway/1.1.0#e89ce426fefcd69653febdcde91a026c:5eabde970bdf58a386d952b2323ac67d1641433a#30de22e2922d08965a89acd5ac920df6 - Cache
+    imath/3.2.3#cc0e7c770d676540e822ca69b05dd169:1d8caf20e0fe515526b9c3e8d0108421d67d6d03#1dfa10bdbad0c6853f369932e07394ab - Cache
+    jasper/4.0.0#abaf9d1bb57352b6b43771abf8f554aa:e6907fd0cd6cb6ef78d62b7de7cdcc27b75193ad#081da52b13326faf3a7e35c622012495 - Cache
+    lcms/2.16#803222ca149d2e07e9c0ab32342e47e6:fc02116d9abffcf2db40444d81555e88c337b32d#cc177d60a1362e6897168cef3a7d2895 - Cache
+    libalsa/1.2.10#e64d5e1ced869a2f676145bab4f4a181:43f49ea9236efc9e1320e4eca77baf8538dc34c8#30555a256e9880ada64c1a496e4788f9 - Cache
+    libdeflate/1.27#efe9469c12a5bf52e791eaab6f7875dd:fc02116d9abffcf2db40444d81555e88c337b32d#c74471914a00f42a376447053706f950 - Cache
+    libffi/3.4.8#a045c00fb26779635e3bed40e80c5254:fc02116d9abffcf2db40444d81555e88c337b32d#0670b12454692f65c01b8a650b79ac8c - Cache
+    libiconv/1.17#9923bc6dc6f106646d6967e0039a5ada:fc02116d9abffcf2db40444d81555e88c337b32d#ba474cdc563ef8594880b76e949ce1b9 - Cache
+    libjpeg/9f#8b1b89da851ad9172565c35f14e23c4c:fc02116d9abffcf2db40444d81555e88c337b32d#430b8fa4b8baca2b310f1995c324d868 - Cache
+    libjxl/0.13.0#6aa90066dfcf86662968d4cd7c951553:008284b4b965ae32196c2610924b0535e6af3ac9#c66b11aa9bf36bf048ab91b1fd7be135 - Cache
+    libpng/1.6.42#df487b07ca898d97bf3fad8988639c67:0a5938caf8dcca11c7e069ffb2c61dcf1cbc74d4#07f658db2d339a7fb8f70de1fb64bf07 - Cache
+    libraw/0.22.3#0b2dd7a14eed49fdce75252869768d33:031b09165bde5ae93201fe9ad72aad523f03f18a#30dc7a01883fa583ce929ef40d7d5fec - Cache
+    libsodium/cci.20220430#2f492f08399e1594214fb5e0268a528e:fc071726cf433ecd764fe4957515a7aa5bf385e9#01356d93ae0948129217846dfaf7e013 - Cache
+    libsquish/1.15#7f943e7d0ee7fc638d554d7a470a5f6c:3cab66b83ed8798edc7c50b251673e7e411b34b8#16558518bff3fad435f38a8d85e80aad - Cache
+    libsvtav1/2.2.1#4cd1c21922d1639d71d62117b1a5a864:b41a6dcbb15f7dc17042e06763d63d8a7710937b#9127925b42064b79c4145cc1c578a9a1 - Cache
+    libtiff/4.7.0#56b4a04bde8e1541c43a0c4f24a3eb75:fb2d9afc5e327f21393d9244bdd1623a1b893a79#1d140765714b91f058db81fba3642cff - Cache
+    libudev/system#eceaa80bb6d44ba7a70315033d70d75a:da39a3ee5e6b4b0d3255bfef95601890afd80709#0ba8627bd47edc3a501e8f0eb9a79e5e - Cache
+    libultrahdr/2.0.2#aa50aad0375d546e50596cf9bfb14165:85a139e1415be78784d082b7aa5b5a3c8046dc67#c462993473d52c72a395c0fa88065db8 - Cache
+    libvpx/1.16.0#d47ad96ffbad4587c56854530f7ad68f:ac6c2d3d312cfa4fab6061209986801bfab179b5#32eae11bfbfd1176b1538b1aa8f0fc8c - Cache
+    libwebm/1.0.0.32#1809cbb89952cc42e43b4a1f7c2f4f2e:793b2530a045b57ac058100a1236cb5d8d33f4f1#e0af0817272ea3f8e48ca300c0a6c25d - Cache
+    libwebp/1.6.0#eb5f8e35fc95980e32b5544a33a270b4:2eff77533fdf570775e3cd8717a79f3c8703483b#08af56de51357bc1c49bbbd9be4305ca - Cache
+    libxml2/2.12.5#e7454e025753de10fd7b55cca639e34d:c129d25ba4d86ac5e49ad2d5a3faab05d8cdaede#66688da2b5370fdc079a3f0e3a08fe36 - Cache
+    lz4/1.11.1#44978547c7e059b02fdda32167d7ea9f:fc02116d9abffcf2db40444d81555e88c337b32d#c050867fff26fae78e232ede1a996485 - Cache
+    mimalloc/3.6.1#c830b857c87afb2592c86782ce49826a:fc930a0a1e3d735feaba9679b9dae116ff0326ef#2b0780d8db662677a653dee4d1b8599e - Cache
+    minizip-ng/4.2.1#61fc65e7b4ecff3d903946f9d534c50a:19ca7a1f4ecadbe78bd3462ec0903bb05bb4272b#3818d8fc2716c6d8f00fb6daa02eb196 - Cache
+    ogg/1.3.5#e8186fe05ebe9f8e706fa4bde2164d12:fc02116d9abffcf2db40444d81555e88c337b32d#3bc012ee93633bf39a4b880ca0267cc3 - Cache
+    openal-soft/1.24.3#0f2e117218b8294276a3c56fa57d3bec:0b1be47c4473d94c39450bb2d2681b0ed3ab92d1#ae5510152bac25cc1fd8e1f90336ee03 - Cache
+    openapv/1.1.3.0#6456408ff3366a59f116ac396ce854f8:1d8caf20e0fe515526b9c3e8d0108421d67d6d03#5b74a789ae648071aa9ba8ef17aad3b8 - Cache
+    opencolorio/2.6.0a#94203f14e0cb2a39a0bf30d327db4c5e:9f3abf6b0b8d2c1ebf62051173a711b6ace76915 - Missing
+    openexr/3.5.5#43bc68f2dd471bbfc2464687249d32a7:f5f0d662e2c56afd84ea60fbb4ec9e87d568c003#a6bd69461b214b90b3eeff05fb351248 - Cache
+    openh264/2.6.0#4534089daeda770cfb605220c6f5256b:1d8caf20e0fe515526b9c3e8d0108421d67d6d03#fd4891256cf2976a2118550e3674aa68 - Cache
+    openimageio/3.2.3.0#6259c256f7b75cfd2b1af7501a9cb5ed:24b7c2de3b998505204afb186dea4ca6a87197db#24f35c2109a8daae3576ffb1c7c33c51 - Cache
+    openjpeg/2.5.4#372fbc2b4348d45ab0c0a62a8475dc2f:fc02116d9abffcf2db40444d81555e88c337b32d#7f7895692fc99e01f398c4c96b9d500f - Cache
+    openjph/0.33.0#41609296d128f80c263b8b947e2d9381:f1ba90b897f8d4c3cf8f3f33c7dde8d34837f954#fb46ad74911b88f4fa75caffcc3eec44 - Cache
+    openssl/3.6.5#3c1311f37543e7140f33fe5989f315c2:f642de32d1bbd57cbd5208faf5c61d302c546b16#e4de6586dee63ae128f5c99b7b2e9e27 - Cache
+    opus/1.6.1#7e0197357d52694054095d4c9a3afc10:f22a45f95bd0a5bec7d16506eb1c4d0f185e2d6e#c1043b179b591a799611e72ac479e003 - Cache
+    opusfile/0.12#6afbec564a0d56e2c01ec0b09bc99553:eb80d00f2f98460d56fd7c1972f0e053c1324ff4#8cd8079e9f707de12466760569796d78 - Cache
+    plutosvg/0.0.8#a36ef24c5b7b0dcab277dcd0f3b5683a:da3dd340c903a4160753d66bf838dd6a7b7c7678#30df46baa5e16656689a9db48242cc3b - Cache
+    plutovg/1.3.3#95e0e6c6c8525ffc0652c4d1198811ae:fc02116d9abffcf2db40444d81555e88c337b32d#608c60d49b5228343c73bc8ae4252a5f - Cache
+    ptex/2.4.2#ba6a60f9dabd40f83df6dafa24e014e9:d4d28e0a29bf15732fc0897226bfb503a25f01b0#3a8d189269f40586bbb6d4c32250edac - Cache
+    pystring/1.1.4#ca23c56b96bc4310ae2b3d7e215bf9a3:1d8caf20e0fe515526b9c3e8d0108421d67d6d03#60d93a066c12980572f179523b896ebb - Cache
+    sdl/3.4.18#8947df5ad59305c990a20c5a159480d4:bc053a51e16102669f52b6bc2dafa37111ebae68#bdbf557837c21ed7f429dd36853724d5 - Cache
+    spdlog/1.13.0#d301f3e380dc9fcb1a3b57f5e22e9bd8:53b7596bd972082ce3d923ad34a984848d896e56#c02b081b711e03de68b51edd621c3414 - Cache
+    spirv-cross/1.4.313.0#95a62f080514b76f1dc9c5ff6e4ca7a3:8f1d666c57c5535c8fc339056ae1aa4386b62511#d2f46ba0f8bbfb650cb78fbf7f8f8bf8 - Cache
+    spirv-headers/1.4.313.0#1b4e8677b145751d3c0fd6388205a525:da39a3ee5e6b4b0d3255bfef95601890afd80709#0e15f78c704ee4067a1b70b33b65c847 - Cache
+    spirv-reflect/1.4.313.0#4d45b1cf2c5f84e76afaaf834f072ef5:5a1ba57615b86deefe822cabc5b99558981990ba#1d888551915fd204b354ff01ea4759fc - Cache
+    tracy/0.15#3f09b70f75696eb3c8accb593ff1397c:40f469028b2b7134913dce5e7fe8970337342f51#496db75c1c49b07c29033a562f715c4a - Cache
+    volk/1.4.313.0#f7e625ebbfdc50ff310566afb808a94e:04e256d789a754cfb2cd15f25c518abf1941a6ec#d2c730c3b847e6bd12da985c073daf61 - Cache
+    vulkan-headers/1.4.313.0#025959bb82ad571fde2cc4de1823ce67:da39a3ee5e6b4b0d3255bfef95601890afd80709#a3fd90a4acb84eb06b94fa815a474fa5 - Cache
+    vulkan-loader/1.4.313.0#7c6ffad754f94cc11f946badcf0a5034:b020517825795670f8181637a4860fe2218a6dba#8c35556e2af47b5f70cbfb0496f001ec - Cache
+    vulkan-memory-allocator/3.0.1#26cced541c90dff13aeabb74be316cad:da39a3ee5e6b4b0d3255bfef95601890afd80709#18b2cd02f60b2a05149346f76e408594 - Cache
+    wayland/1.24.0#ac40d5647b1ce948e185c1a849f63cb6:a5257e3741d9e880e9ccd9c4c031acfeebee3c41#05cc2673c01b32d439931c3df7598c35 - Cache
+    xkbcommon/1.6.0#a66a2c7f73998ec9c99b38abc521b145:a8075d9ec13b149dc405493a7c8cf6057d7ce4c3#3cbf3976b439be90d8f4de21333f0952 - Cache
+    xkeyboard-config/system#74aea985b91f987b93b220b44963d7ed:da39a3ee5e6b4b0d3255bfef95601890afd80709#0ba8627bd47edc3a501e8f0eb9a79e5e - Cache
+    xorg/system#87ea3cbfa907ff490f4ece2f5fa3dbb9:da39a3ee5e6b4b0d3255bfef95601890afd80709#0ba8627bd47edc3a501e8f0eb9a79e5e - Cache
+    xz_utils/5.8.4#8f8f25b0e4c422a4469a6f7ead5b355c:2ece51a1d1ced5a328096ad3db2abbd7b7d52892#8d401e68b3b5f76ee7783fe27131fd52 - Cache
+    yaml-cpp/0.8.0#1aa371213f0307605d88ad5445581aff:1d8caf20e0fe515526b9c3e8d0108421d67d6d03#fc7beeae84ec4b9f137f9b732fc91576 - Cache
+    zlib/1.3.1#cac0f6daea041b0ccf42934163defb20:fc02116d9abffcf2db40444d81555e88c337b32d#eadb26e69356a89e12f254df35b24532 - Cache
+    zstd/1.6.0#ad6c506403c552ffd7b5fb66b3fd41ae:74681e5f45897a17f6175915b37602f7d7a45193#50a3a93cdfbaa259bf3143c51380eeba - Cache
+Build requirements
+Skipped binaries
+    tsl-robin-map/1.4.0, autoconf/2.71, automake/1.16.5, bison/3.8.2, cmake/3.31.12, cmake/4.4.2, expat/2.9.0, flex/2.6.4, gnu-config/cci.20210814, libffi/3.4.8, libiconv/1.17, libtool/2.4.7, libxml2/2.12.5, m4/1.4.19, meson/1.10.2, nasm/2.16.01, nasm/3.01, ninja/1.13.2, pkgconf/2.0.3, pkgconf/2.1.0, pkgconf/2.5.1, wayland-protocols/1.45, wayland/1.24.0, yasm/1.3.0, zlib/1.3.1
+ERROR: Missing binary: opencolorio/2.6.0a:9f3abf6b0b8d2c1ebf62051173a711b6ace76915
+
+opencolorio/2.6.0a: WARN: Can't find a 'opencolorio/2.6.0a' package binary '9f3abf6b0b8d2c1ebf62051173a711b6ace76915' for the configuration:
+[settings]
+arch=x86_64
+build_type=Debug
+compiler=gcc
+compiler.cppstd=gnu20
+compiler.libcxx=libstdc++11
+compiler.version=16
+os=Linux
+[options]
+fPIC=True
+shared=False
+use_sse=True
+[requires]
+bzip2/1.0.Z
+expat/2.9.Z
+imath/3.2.Z
+lcms/2.16.Z
+libdeflate/1.27.Z
+libiconv/1.17.Z
+libjpeg/9f
+libtiff/4.7.Z
+minizip-ng/4.2.Z
+openexr/3.5.Z
+openjph/0.33.Z
+openssl/3.6.Z
+pystring/1.1.Z
+xz_utils/5.8.Z
+yaml-cpp/0.8.Z
+zlib/1.3.Z
+zstd/1.6.Z
+
+ERROR: Missing prebuilt package for 'opencolorio/2.6.0a'. You can try:
+    - List all available packages using 'conan list "opencolorio/2.6.0a:*" -r=remote'
+    - Explain missing binaries: replace 'conan install ...' with 'conan graph explain ...'
+    - Try to build locally from sources using the '--build=opencolorio/2.6.0a' argument
+
+More Info at 'https://docs.conan.io/2/knowledge/faq.html#error-missing-prebuilt-package'
+

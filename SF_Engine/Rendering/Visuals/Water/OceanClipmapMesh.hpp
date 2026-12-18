@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <Rendering/RHI/Memory/Buffer.hpp>
 #include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <memory>
@@ -38,7 +38,7 @@ namespace SF::Engine
 
         void RegenerateAt(const Vec3 &cameraPos, const Vec3 &planetCenter, float planetRadius);
 
-        void Draw(const CommandBuffer &cmd) const;
+        void Draw(RHI::CommandList &cmd) const;
 
         uint32_t GetRingCount() const { return ringCount_; }
 
@@ -62,4 +62,4 @@ namespace SF::Engine
         uint32_t patchCount_;
         std::vector<Ring> rings_;
     };
-}
+} // namespace SF::Engine

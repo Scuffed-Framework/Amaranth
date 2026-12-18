@@ -7,17 +7,15 @@
     #undef None
 #endif
 
-#include <slang-com-ptr.h>
-#include <slang.h>
-#include <volk.h>
-
-#include <Rendering/RHI/Bindless/Bindless.hpp>
 #include <cctype>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <slang-com-ptr.h>
+#include <slang.h>
 #include <sstream>
+#include <volk.h>
 
 namespace SF::Engine::Shaders
 {
@@ -209,12 +207,6 @@ namespace SF::Engine::Shaders
             {
                 outError = "Slang: link failed: " + DrainDiagnostics(diagnostics);
                 return {};
-            }
-
-            if (usesBindless)
-            {
-                auto bindings = ReflectBindlessLayout(linkedProgram);
-                RenderSystem::Get()->GetBindlessManager()->VerifyShaderLayout(bindings);
             }
 
             Slang::ComPtr<slang::IBlob> spirvBlob;
@@ -415,13 +407,12 @@ namespace SF::Engine::Shaders
             return std::nullopt;
         for (auto &c: *all)
         {
-            if (c.stage == stage)
-            {
-                if (!entry.empty() && c.entryPoint == entry)
-                    return std::move(c); // if we have a specified entry and we find it ret
-                else
-                    return std::move(c); // else just use stage
-            }
+            if (c.stage != stage)
+                continue;
+            // A named entry must match; with no name, the first entry of that stage wins.
+            if (!entry.empty() && c.entryPoint != entry)
+                continue;
+            return std::move(c);
         }
         /*
         ParsedShader working = shader;

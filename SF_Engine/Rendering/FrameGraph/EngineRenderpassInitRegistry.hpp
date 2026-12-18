@@ -1,15 +1,24 @@
 #pragma once
+
 #include <functional>
+#include <type_traits>
+#include <utility>
 #include <vector>
 
 namespace SF::Engine
 {
-    class EngineRenderpassManager;
+    class Renderer;
 
+    /**
+     * Static init hooks for pass classes. A pass type opts in by deriving from SFERenderpassAutoInit<T> and defining
+     * `static void PreInit(Renderer &)` and/or `static void Init(Renderer &)`; the hooks run (PreInit first, in
+     * registration order) when the renderer calls RunInitCallbacks(). Typical use: registering a pass's UI
+     * controls, its settings, or its shared GPU resources before the passes themselves are added.
+     */
     class EngineRenderpassInitRegistry
     {
     public:
-        using InitFn = std::function<void(EngineRenderpassManager &)>;
+        using InitFn = std::function<void(Renderer &)>;
 
         static EngineRenderpassInitRegistry &Get()
         {
@@ -19,10 +28,10 @@ namespace SF::Engine
 
         void Register(InitFn fn) { fns_.push_back(std::move(fn)); }
 
-        void RunAll(EngineRenderpassManager &mgr) const
+        void RunAll(Renderer &renderer) const
         {
             for (auto &fn: fns_)
-                fn(mgr);
+                fn(renderer);
         }
 
     private:
@@ -37,8 +46,7 @@ namespace SF::Engine
         {
         };
         template<typename T>
-        struct HasPreInit<T, std::void_t<decltype(T::PreInit(std::declval<EngineRenderpassManager &>()))>>
-            : std::true_type
+        struct HasPreInit<T, std::void_t<decltype(T::PreInit(std::declval<Renderer &>()))>> : std::true_type
         {
         };
 
@@ -47,7 +55,7 @@ namespace SF::Engine
         {
         };
         template<typename T>
-        struct HasInit<T, std::void_t<decltype(T::Init(std::declval<EngineRenderpassManager &>()))>> : std::true_type
+        struct HasInit<T, std::void_t<decltype(T::Init(std::declval<Renderer &>()))>> : std::true_type
         {
         };
 

@@ -1,25 +1,15 @@
 #pragma once
 #include <Core/ConstructorManagement.hpp>
 
-#ifndef VK_NO_PROTOTYPES
-    #define VK_NO_PROTOTYPES
-#endif
-
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
-#include <concepts>
-#include <memory>
-#include <optional>
+#include <cstddef>
+#include <cstdint>
 #include <span>
-#include <vk_mem_alloc.h>
-#include <volk.h>
+#include <type_traits>
 
-#ifdef Status
-    #undef Status
-#endif
+#include <Rendering/RHI/Device.hpp>
 
 namespace SF::Engine
 {
-    // Modern concepts for type safety
     template<typename T>
     concept TriviallyCopiable = std::is_trivially_copyable_v<T>;
 
@@ -27,7 +17,17 @@ namespace SF::Engine
     concept StandardLayout = std::is_standard_layout_v<T>;
 
     /**
-     * @brief Modern C++20 interface that represents a buffer with VMA allocation.
+     * @brief A GPU buffer, expressed in RHI terms. Owns an RHI handle (destroyed via the device's deferred-destruction
+     * queue).
+     *
+     * Memory kinds (RHI::MemoryUsage):
+     *   DeviceLocal  GPU only. Upload with Upload() / the initial `data` argument (staged).
+     *   Upload       host-visible, write-combined, persistently mapped (staging, per-frame uploads).
+     *   Dynamic      host-visible and GPU-fast where the platform allows it (uniform/storage/instance data
+     *                rewritten from the CPU every frame). Persistently mapped.
+     *   Readback     host-visible, cached; for GPU -> CPU reads. Persistently mapped.
+     * Host-visible buffers stay mapped for their whole life: MapMemory() just returns the pointer and UnmapMemory()
+     * is a no-op.
      */
     class Buffer
     {
@@ -41,15 +41,14 @@ namespace SF::Engine
         };
 
         /**
-         * Creates a new buffer with VMA and modern span interface.
-         * @param size Size of the buffer in bytes.
-         * @param usage Usage flag bitmask for the buffer.
-         * @param memoryUsage VMA memory usage hint for optimal allocation.
-         * @param allocationFlags Additional VMA allocation flags.
-         * @param data Optional data to copy to the buffer after creation.
+         * @param size Size in bytes.
+         * @param usage Usage flags (TransferDst is added automatically for DeviceLocal buffers).
+         * @param memory Memory kind, see the class comment.
+         * @param data Optional initial contents (at most `size` bytes).
+         * @throws std::runtime_error if the device cannot create the buffer.
          */
-        Buffer(VkDeviceSize size, VkBufferUsageFlags usage, VmaMemoryUsage memoryUsage = VMA_MEMORY_USAGE_AUTO,
-               VmaAllocationCreateFlags allocationFlags = 0, std::span<const std::byte> data = {});
+        Buffer(uint64_t size, RHI::BufferUsageFlags usage, RHI::MemoryUsage memory = RHI::MemoryUsage::DeviceLocal,
+               std::span<const std::byte> data = {});
 
         virtual ~Buffer();
 
@@ -58,28 +57,34 @@ namespace SF::Engine
         Buffer(Buffer &&) noexcept;
         Buffer &operator=(Buffer &&) noexcept;
 
-        void MapMemory(void **data);
-        void UnmapMemory();
-        void FlushMemory(VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE);
-        void InvalidateMemory(VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE);
+        /// Sets *data to the persistent mapping; nullptr for DeviceLocal buffers (use Upload()).
+        void MapMemory(void **data) const;
+        /// No-op: host-visible buffers stay mapped.
+        void UnmapMemory() {}
+        void FlushMemory(uint64_t offset = 0, uint64_t size = ~0ull) const;
+        void InvalidateMemory(uint64_t offset = 0, uint64_t size = ~0ull) const;
 
-        // Modern getters with [[nodiscard]] attribute
-        [[nodiscard]] constexpr VkDeviceSize GetSize() const noexcept { return size_; }
-        [[nodiscard]] constexpr VkBuffer GetBuffer() const noexcept { return buffer_; }
-        [[nodiscard]] constexpr VmaAllocation GetAllocation() const noexcept { return allocation_; }
-        [[nodiscard]] VmaAllocationInfo GetAllocationInfo() const;
-        [[nodiscard]] bool IsMapped() const noexcept { return mappedData_ != nullptr; }
+        /// Copies into the buffer at `offset`: memcpy + flush if host-visible, staged GPU copy (blocking) otherwise.
+        void Upload(std::span<const std::byte> data, uint64_t offset = 0);
 
-        static void InsertMemoryBarrier(const CommandBuffer &commandBuffer, VkBuffer buffer,
-                                        VkAccessFlags srcAccessMask, VkAccessFlags dstAccessMask,
-                                        VkPipelineStageFlags srcStageMask, VkPipelineStageFlags dstStageMask,
-                                        VkDeviceSize offset = 0, VkDeviceSize size = VK_WHOLE_SIZE);
+        [[nodiscard]] uint64_t GetSize() const noexcept { return size_; }
+        [[nodiscard]] RHI::RhiBuffer GetBuffer() const noexcept { return buffer_; }
+        [[nodiscard]] uint64_t GetDeviceAddress() const;
+        [[nodiscard]] bool IsMapped() const noexcept { return mapped_ != nullptr; }
+        [[nodiscard]] std::byte *GetMappedPointer() const noexcept { return mapped_; }
+        [[nodiscard]] RHI::MemoryUsage GetMemoryUsage() const noexcept { return memory_; }
+
+        /// Records a buffer barrier into an RHI command list.
+        static void Barrier(RHI::CommandList &cmd, const Buffer &buffer, RHI::ResourceState before,
+                            RHI::ResourceState after, uint64_t offset = 0, uint64_t size = ~0ull);
 
     protected:
-        VkDeviceSize size_;
-        VkBuffer buffer_          = VK_NULL_HANDLE;
-        VmaAllocation allocation_ = VK_NULL_HANDLE;
-        void *mappedData_         = nullptr;
-        bool persistentlyMapped_  = false;
+        uint64_t size_ = 0;
+        RHI::RhiBuffer buffer_{};
+        std::byte *mapped_       = nullptr;
+        RHI::MemoryUsage memory_ = RHI::MemoryUsage::DeviceLocal;
+
+    private:
+        void Release();
     };
 } // namespace SF::Engine

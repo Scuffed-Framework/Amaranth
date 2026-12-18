@@ -31,11 +31,11 @@ namespace SF::Engine
 
     public:
         /**
-         * Sets the cursor to a image file.
-         * @param filename The new custom mouse file.
+         * Sets the cursor to an image file.
+         * @param file The new custom mouse file.
          * @param hotspot The hotspot to display the cursor image at.
          */
-        Cursor(const std::filesystem::path &filename, CursorHotspot hotspot);
+        Cursor(class File &file, CursorHotspot hotspot);
         /**
          * Sets the cursor to a system style.
          * @param standard The standard shape.

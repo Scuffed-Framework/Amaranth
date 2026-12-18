@@ -17,7 +17,7 @@
 
 #include <SDL3/SDL_vulkan.h>
 
-#include <Rendering/RenderSystem.hpp> // Log
+#include <Engine/Log/Log.hpp>
 
 #include "VulkanConvert.hpp"
 
@@ -55,7 +55,7 @@ namespace SF::RHI::Vulkan
         // public RHI types beyond this opaque pointer, which is what lets a D3D12 backend pull an HWND out of the
         // same SDL window instead.
         VkSurfaceKHR surface = VK_NULL_HANDLE;
-        if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window *>(desc.nativeWindow), instance_->GetInstance(), nullptr,
+        if (!SDL_Vulkan_CreateSurface(static_cast<SDL_Window *>(desc.nativeWindow), ctx_->GetInstance(), nullptr,
                                       &surface))
         {
             Engine::Log::Error("[RHI/Vulkan] SDL_Vulkan_CreateSurface failed: {}", SDL_GetError());
@@ -63,11 +63,11 @@ namespace SF::RHI::Vulkan
         }
 
         VkBool32 presentSupport = VK_FALSE;
-        vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice_->GetPhysicalDevice(), logicalDevice_->GetPresentFamily(),
+        vkGetPhysicalDeviceSurfaceSupportKHR(ctx_->GetPhysicalDevice(), ctx_->GetPresentFamily(),
                                              surface, &presentSupport);
         if (!presentSupport)
         {
-            vkDestroySurfaceKHR(instance_->GetInstance(), surface, nullptr);
+            vkDestroySurfaceKHR(ctx_->GetInstance(), surface, nullptr);
             Engine::Log::Error("[RHI/Vulkan] Present queue family cannot present to this surface");
             return std::unexpected(Result::SwapchainSurfaceLost);
         }
@@ -97,7 +97,7 @@ namespace SF::RHI::Vulkan
 
     Result VulkanDevice::BuildSwapchain(SwapchainSlot &s, uint32_t width, uint32_t height)
     {
-        const VkPhysicalDevice pd = physicalDevice_->GetPhysicalDevice();
+        const VkPhysicalDevice pd = ctx_->GetPhysicalDevice();
 
         VkSurfaceCapabilitiesKHR caps = {};
         if (const VkResult vr = vkGetPhysicalDeviceSurfaceCapabilitiesKHR(pd, s.surface, &caps); vr != VK_SUCCESS)
@@ -221,7 +221,7 @@ namespace SF::RHI::Vulkan
         ci.clipped                  = VK_TRUE;
         ci.oldSwapchain             = old;
 
-        const uint32_t families[2] = {logicalDevice_->GetGraphicsFamily(), logicalDevice_->GetPresentFamily()};
+        const uint32_t families[2] = {ctx_->GetGraphicsFamily(), ctx_->GetPresentFamily()};
         if (families[0] != families[1])
         {
             ci.imageSharingMode      = VK_SHARING_MODE_CONCURRENT;
@@ -326,7 +326,7 @@ namespace SF::RHI::Vulkan
         if (s.swapchain)
             vkDestroySwapchainKHR(device_, s.swapchain, nullptr);
         if (s.surface)
-            vkDestroySurfaceKHR(instance_->GetInstance(), s.surface, nullptr);
+            vkDestroySurfaceKHR(ctx_->GetInstance(), s.surface, nullptr);
         s.swapchain = VK_NULL_HANDLE;
         s.surface   = VK_NULL_HANDLE;
     }
@@ -441,7 +441,7 @@ namespace SF::RHI::Vulkan
         pi.pSwapchains        = &s->swapchain;
         pi.pImageIndices      = &s->imageIndex;
 
-        const VkQueue presentQueue = logicalDevice_->GetPresentQueue();
+        const VkQueue presentQueue = ctx_->GetPresentQueue();
         VkResult pr;
         if (presentQueue == g.queue)
             pr = vkQueuePresentKHR(presentQueue, &pi); // already holding the graphics queue's mutex

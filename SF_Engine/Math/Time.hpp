@@ -60,14 +60,33 @@ namespace SF::Engine
     };
 
     template<typename Period, typename Rep = int64_t>
-    using Duration  = std::chrono::duration<Rep, Period>;
-    using Clock     = std::chrono::steady_clock;
-    using TimePoint = Clock::time_point;
+    using Duration    = std::chrono::duration<Rep, Period>;
+    using Clock       = std::chrono::steady_clock;
+    using SystemClock = std::chrono::system_clock;
+    using TimePoint   = Clock::time_point;
+
+    // Timespan is start to stop.
+    using TimeSpan = std::pair<TimePoint, TimePoint>;
+
+    [[nodiscard]] inline bool IsInTimeSpan(const TimeSpan &span)
+    {
+        return Clock::now() >= span.first && Clock::now() <= span.second;
+    }
 
     using DurationAsSeconds      = std::chrono::duration<double>; // Period defaults to ratio<1>
     using DurationAsMilliseconds = Duration<std::milli>;
     using DurationAsMicroseconds = Duration<std::micro>;
     using DurationAsNanoseconds  = Duration<std::nano>;
+
+    [[nodiscard]] inline bool IsChristmas()
+    {
+        using namespace std::chrono;
+
+        const auto now = floor<days>(SystemClock::now());
+        const year_month_day date{now};
+
+        return date.month() == December && (date.day() == day(24) || date.day() == day(25));
+    }
 
 
     /**

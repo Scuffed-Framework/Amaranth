@@ -101,6 +101,9 @@ CreateConanPackage -path "SDL/all"     -version "3.4.18"
 CreateConanPackage -path "tracy/all"     -version "0.15"
 CreateConanPackage -path "mimalloc/all"     -version "3.6.1"
 CreateConanPackage -path "angelscript/all"     -version "2.39.0"
+CreateConanPackage -path "opencolorio/all" -version "2.6.0a"
+CreateConanPackage -path "OpenImageIO/all"     -version "3.2.3.0"
+CreateConanPackage -path "assimp/all"     -version "6.0.6"
 
 Write-Host "==> Running conan install..." -ForegroundColor Cyan
 conan install . --profile=$conanProfile --build=missing

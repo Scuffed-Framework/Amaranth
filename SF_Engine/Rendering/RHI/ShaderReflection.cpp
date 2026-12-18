@@ -7,6 +7,34 @@
 
 namespace SF::RHI
 {
+    namespace
+    {
+        /// Reflection reports runtime-sized (bindless) arrays as count 0, but a layout needs an upper bound.
+        /// Use the device's update-after-bind limit for that descriptor kind.
+        uint32_t UnboundedCount(Device &device, DescriptorType type)
+        {
+            const DeviceLimits &l = device.GetLimits();
+            uint32_t n            = 0;
+            switch (type)
+            {
+                case DescriptorType::SampledImage:
+                case DescriptorType::CombinedImageSampler:
+                    n = l.maxBindlessSampledImages;
+                    break;
+                case DescriptorType::StorageImage:
+                    n = l.maxBindlessStorageImages;
+                    break;
+                case DescriptorType::Sampler:
+                    n = l.maxBindlessSamplers;
+                    break;
+                default:
+                    n = l.maxBindlessBuffers;
+                    break;
+            }
+            return n ? n : 1024;
+        }
+    } // namespace
+
     Expected<std::vector<BindLayoutEntry>> MergeReflectedBindings(Device &device, std::span<const RhiShader> shaders,
                                                                   uint32_t set, BindingFlags extraFlags)
     {
@@ -29,7 +57,7 @@ namespace SF::RHI
                 {
                     e.binding = b.binding;
                     e.type    = b.type;
-                    e.count   = b.unbounded ? 0 : b.count;
+                    e.count   = b.unbounded ? UnboundedCount(device, b.type) : b.count;
                     e.stages  = b.stages;
                     e.flags   = extraFlags;
                     if (b.unbounded)

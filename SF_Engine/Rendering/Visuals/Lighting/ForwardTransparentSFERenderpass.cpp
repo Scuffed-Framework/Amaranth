@@ -1,112 +1,60 @@
 #include "ForwardTransparentSFERenderpass.hpp"
-#include <Rendering/RenderSystem.hpp>
+
+#include <span>
+
+#include <Rendering/FrameGraph/FrameGraphPass.hpp>
+#include <Rendering/RHI/Pipelines/RenderPipelineBuilder.hpp>
+#include <Rendering/SharedSamplers.hpp>
 #include <Rendering/Visuals/Mesh/Vertex.hpp>
 
 namespace SF::Engine
 {
-    static VkWriteDescriptorSet FwdWriteUBO(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
+    ForwardTransparentSFERenderpass::ForwardTransparentSFERenderpass(LightManager &lightManager) : lm_(lightManager) {}
+
+    void ForwardTransparentSFERenderpass::Declare(PassBuilder &b)
     {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet FwdWriteSSBO(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet FwdWriteImg(VkDescriptorSet d, uint32_t b, const VkDescriptorImageInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w.pImageInfo      = i;
-        return w;
+        const ResourceHandle sceneColor = b.Read(b.Get("hdr_copy"), ResourceUsage::SampledTexture);
+        const ResourceHandle depth      = b.ReadDepth(b.Get("gbuf_depth")); // test only; also sampled below
+        b.WriteColor(b.Get("hdr"), 0);
+
+        pipeline_ = RenderPipelineBuilder()
+                            .Shader("Shaders/Lighting/ForwardTransparent.shader")
+                            .VertexInput(Vertex::GetVertexInput())
+                            .Depth(RhiRenderPipeline::Depth::Read) // depth test, no depth write
+                            .CullMode(RHI::CullMode::None)         // double-sided for glass
+                            .FrontFace(RHI::FrontFace::CounterClockwise)
+                            .Create(b.Targets());
+
+        bindings_ = std::make_unique<GraphBindGroup>(*pipeline_, b.Graph());
+        bindings_->Entry(lm_.GetFrameUBO().GetBindEntry(0))
+                .Entry(lm_.GetLightSSBO().GetBindEntry(1))
+                .Entry(lm_.GetLightListSSBO().GetBindEntry(2))
+                .Entry(lm_.GetLightIndexSSBO().GetBindEntry(3))
+                .SampledWith(4, sceneColor, SharedSamplers::GetLinearClampSampler(), RHI::ImageLayout::ShaderReadOnly)
+                .SampledWith(5, depth, SharedSamplers::GetNearestClampSampler(),
+                             RHI::ImageLayout::DepthStencilReadOnly);
     }
 
-    ForwardTransparentSFERenderpass::ForwardTransparentSFERenderpass(Pipeline::Stage stage,
-                                                                     LightManager &lightManager) :
-        EngineRenderpass(stage), lm_(lightManager)
+    void ForwardTransparentSFERenderpass::Submit(std::shared_ptr<Mesh> mesh, const TransparentPushConstants &constants)
     {
-        pipeline_ = std::make_unique<RhiRenderPipeline>(stage, "Shaders/Lighting/ForwardTransparent.shader",
-                                                        std::vector<Shader::VertexInput>{Vertex::GetVertexInput()},
-                                                        std::vector<Shader::Define>{}, RhiRenderPipeline::Mode::Polygon,
-                                                        RhiRenderPipeline::Depth::Read, // depth test, no depth write
-                                                        VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_FILL,
-                                                        VK_CULL_MODE_NONE, // double-sided for glass
-                                                        VK_FRONT_FACE_COUNTER_CLOCKWISE);
-
-        descSet_ = std::make_unique<DescriptorSet>(*pipeline_);
-
-        // Write stable buffer bindings immediately
-        VkDescriptorBufferInfo frameInfo{lm_.GetFrameUBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo lightInfo{lm_.GetLightSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo listInfo{lm_.GetLightListSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo idxInfo{lm_.GetLightIndexSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-
-        DescriptorSet::Update({
-                FwdWriteUBO(descSet_->GetDescriptorSet(), 0, &frameInfo),
-                FwdWriteSSBO(descSet_->GetDescriptorSet(), 1, &lightInfo),
-                FwdWriteSSBO(descSet_->GetDescriptorSet(), 2, &listInfo),
-                FwdWriteSSBO(descSet_->GetDescriptorSet(), 3, &idxInfo),
-        });
+        drawList_.push_back({std::move(mesh), constants});
     }
 
-    void ForwardTransparentSFERenderpass::RefreshSceneDescriptors()
+    void ForwardTransparentSFERenderpass::Execute(PassContext &ctx)
     {
-        auto *rs    = RenderSystem::Get();
-        auto *hdr   = dynamic_cast<const Image2d *>(rs->GetAttachment("hdr"));
-        auto *depth = dynamic_cast<const ImageDepth *>(rs->GetAttachment("gbuf_depth"));
-        if (!hdr || !depth)
+        if (drawList_.empty())
             return;
-        const uint64_t generation = rs->GetAttachmentGeneration();
-        if (generation == lastGeneration_ && hdr == lastHDR_ && depth == lastDepth_)
-            return;
-        lastGeneration_ = generation;
-        lastHDR_        = hdr;
-        lastDepth_      = depth;
 
-        auto imgInfo = [](const Image *img)
+        RHI::CommandList &cmd = ctx.Cmd();
+        pipeline_->Bind(cmd);
+        bindings_->Bind(cmd);
+
+        for (const auto &dc: drawList_)
         {
-            VkDescriptorImageInfo ii{};
-            ii.sampler     = img->GetSampler();
-            ii.imageView   = img->GetView();
-            ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-            return ii;
-        };
-
-        VkDescriptorImageInfo hdrII   = imgInfo(hdr);
-        VkDescriptorImageInfo depthII = imgInfo(depth);
-
-        DescriptorSet::Update({
-                FwdWriteImg(descSet_->GetDescriptorSet(), 4, &hdrII),
-                FwdWriteImg(descSet_->GetDescriptorSet(), 5, &depthII),
-        });
-    }
-
-    void ForwardTransparentSFERenderpass::BeginFrame(const CommandBuffer &commandBuffer)
-    {
-        RefreshSceneDescriptors();
-        pipeline_->BindPipeline(commandBuffer);
-        descSet_->BindDescriptor(commandBuffer);
-    }
-
-    void ForwardTransparentSFERenderpass::Render(const CommandBuffer & /*commandBuffer*/)
-    {
-        // Scene system calls BeginFrame() then issues per-object draws externally.
+            cmd.PushConstants(RHI::ShaderStage::Vertex | RHI::ShaderStage::Fragment, 0,
+                              std::as_bytes(std::span(&dc.constants, 1)));
+            dc.mesh->Draw(cmd);
+        }
+        drawList_.clear();
     }
 } // namespace SF::Engine

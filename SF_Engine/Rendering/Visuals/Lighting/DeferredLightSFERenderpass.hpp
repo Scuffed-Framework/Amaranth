@@ -1,48 +1,47 @@
 #pragma once
 
-#include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
-#include <Rendering/RHI/Images/Image.hpp>
-#include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
 #include <memory>
+
+#include <Rendering/FrameGraph/FrameGraphPass.hpp>
+#include <Rendering/FrameGraph/GraphBindGroup.hpp>
+#include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
+
 #include "LightManager.hpp"
 
 namespace SF::Engine
 {
     /**
-     * @brief Fullscreen deferred lighting pass.
+     * @brief Fullscreen deferred lighting pass: reads the GBuffer, creates the "hdr" colour target.
      *
-     * Single descriptor set layout (all bindings flat, as SPIR-V reflection sees them):
+     * Descriptor layout (set 0, as SPIR-V reflection sees it):
      *   bind 0  UBO   GpuFrameData
      *   bind 1  SSBO  GpuLight[]
      *   bind 2  SSBO  GpuClusterLightList[]
      *   bind 3  SSBO  uint lightIndices[]
-     *   bind 4  sampler2D gbufAlbedo
-     *   bind 5  sampler2D gbufNormal
-     *   bind 6  sampler2D gbufPBR
-     *   bind 7  sampler2D gbufDepth
+     *   bind 4  Texture2D gbufAlbedo
+     *   bind 5  Texture2D gbufNormal
+     *   bind 6  Texture2D gbufPBR
+     *   bind 7  Texture2D gbufDepth
+     *   bind 8  Sampler (linear repeat)
      *
-     * GBuffer image descriptors are refreshed lazily when attachment pointers change
-     * (i.e. after swapchain recreation).
+     * The GBuffer bindings are graph-tracked: they are rewritten automatically when the images are reallocated.
      */
-    class DeferredLightSFERenderpass : public EngineRenderpass
+    class DeferredLightSFERenderpass : public RenderPass
     {
     public:
-        explicit DeferredLightSFERenderpass(Pipeline::Stage stage, LightManager &lightManager);
+        explicit DeferredLightSFERenderpass(LightManager &lightManager);
         ~DeferredLightSFERenderpass() override = default;
 
-        void Render(const CommandBuffer &commandBuffer) override;
-        void RefreshGBufferDescriptors();
+        void Declare(PassBuilder &b) override;
+        void Execute(PassContext &ctx) override;
+
+        [[nodiscard]] ResourceHandle Hdr() const { return hdr_; }
 
     private:
         LightManager &lm_;
-        std::unique_ptr<RhiRenderPipeline> pipeline_;
-        std::unique_ptr<DescriptorSet> descSet_;
+        ResourceHandle hdr_ = kInvalidResource;
 
-        const Image2d *lastAlbedo_   = nullptr;
-        const Image2d *lastNormal_   = nullptr;
-        const Image2d *lastPbr_      = nullptr;
-        const ImageDepth *lastDepth_ = nullptr;
-        uint64_t lastGeneration_     = 0;
+        std::unique_ptr<RhiRenderPipeline> pipeline_;
+        std::unique_ptr<GraphBindGroup> bindings_;
     };
 } // namespace SF::Engine

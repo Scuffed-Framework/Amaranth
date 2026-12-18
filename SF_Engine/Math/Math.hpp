@@ -41,6 +41,8 @@
 #include <numbers>
 #include <random>
 
+#include <glm/gtx/compatibility.hpp>
+
 // cuz syntax highlights ig
 #define Std430
 #define Std140 alignas(16)
@@ -604,4 +606,324 @@ namespace SF::Engine
             return (x + y - 1) / y;
         }
     };
+
+    using glm::abs;
+    using glm::acos;
+    using glm::acosh;
+    using glm::all;
+    using glm::any;
+    using glm::asin;
+    using glm::asinh;
+    using glm::atan;
+    using glm::atanh;
+    using glm::bitCount;
+    using glm::bitfieldExtract;
+    using glm::bitfieldInsert;
+    using glm::bitfieldReverse;
+    using glm::ceil;
+    using glm::clamp;
+    using glm::cos;
+    using glm::cosh;
+    using glm::cross;
+    using glm::degrees;
+    using glm::determinant;
+    using glm::distance;
+    using glm::dot;
+    using glm::equal;
+    using glm::exp;
+    using glm::exp2;
+    using glm::faceforward;
+    using glm::findLSB;
+    using glm::findMSB;
+    using glm::floatBitsToInt;
+    using glm::floatBitsToUint;
+    using glm::floor;
+    using glm::fma;
+    using glm::fract;
+    using glm::frexp;
+    using glm::greaterThan;
+    using glm::greaterThanEqual;
+    using glm::imulExtended;
+    using glm::intBitsToFloat;
+    using glm::inverse;
+    using glm::inversesqrt;
+    using glm::isinf;
+    using glm::isnan;
+    using glm::ldexp;
+    using glm::length;
+    using glm::lessThan;
+    using glm::lessThanEqual;
+    using glm::log;
+    using glm::log2;
+    using glm::matrixCompMult;
+    using glm::max;
+    using glm::min;
+    using glm::mix;
+    using glm::mod;
+    using glm::modf;
+    using glm::normalize;
+    using glm::not_;
+    using glm::notEqual;
+    using glm::outerProduct;
+    using glm::packDouble2x32;
+    using glm::packHalf2x16;
+    using glm::packSnorm2x16;
+    using glm::packSnorm4x8;
+    using glm::packUnorm2x16;
+    using glm::packUnorm4x8;
+    using glm::pow;
+    using glm::radians;
+    using glm::reflect;
+    using glm::refract;
+    using glm::round;
+    using glm::roundEven;
+    using glm::sign;
+    using glm::sin;
+    using glm::sinh;
+    using glm::smoothstep;
+    using glm::sqrt;
+    using glm::step;
+    using glm::tan;
+    using glm::tanh;
+    using glm::transpose;
+    using glm::trunc;
+    using glm::uaddCarry;
+    using glm::uintBitsToFloat;
+    using glm::umulExtended;
+    using glm::unpackDouble2x32;
+    using glm::unpackHalf2x16;
+    using glm::unpackSnorm2x16;
+    using glm::unpackSnorm4x8;
+    using glm::unpackUnorm2x16;
+    using glm::unpackUnorm4x8;
+    using glm::usubBorrow;
+
+    using glm::double2;
+    using glm::double2x2;
+    using glm::double2x3;
+    using glm::double2x4;
+    using glm::double3;
+    using glm::double3x2;
+    using glm::double3x3;
+    using glm::double3x4;
+    using glm::double4;
+    using glm::double4x2;
+    using glm::double4x3;
+    using glm::double4x4;
+
+    using glm::int2;
+    using glm::int2x2;
+    using glm::int2x3;
+    using glm::int2x4;
+    using glm::int3;
+    using glm::int3x2;
+    using glm::int3x3;
+    using glm::int3x4;
+    using glm::int4;
+    using glm::int4x2;
+    using glm::int4x3;
+    using glm::int4x4;
+
+    using glm::float2;
+    using glm::float2x2;
+    using glm::float2x3;
+    using glm::float2x4;
+    using glm::float3;
+    using glm::float3x2;
+    using glm::float3x3;
+    using glm::float3x4;
+    using glm::float4;
+    using glm::float4x2;
+    using glm::float4x3;
+    using glm::float4x4;
+
+    using glm::bool2;
+    using glm::bool2x2;
+    using glm::bool2x3;
+    using glm::bool2x4;
+    using glm::bool3;
+    using glm::bool3x2;
+    using glm::bool3x3;
+    using glm::bool3x4;
+    using glm::bool4;
+    using glm::bool4x2;
+    using glm::bool4x3;
+    using glm::bool4x4;
+
+    using LongDouble2   = glm::vec<2, long double, glm::qualifier::highp>;
+    using LongDouble3   = glm::vec<3, long double, glm::qualifier::highp>;
+    using LongDouble4   = glm::vec<4, long double, glm::qualifier::highp>;
+    using LongDouble2x2 = glm::mat<2, 2, long double, glm::qualifier::highp>;
+    using LongDouble2x3 = glm::mat<2, 3, long double, glm::qualifier::highp>;
+    using LongDouble2x4 = glm::mat<2, 4, long double, glm::qualifier::highp>;
+    using LongDouble3x2 = glm::mat<3, 2, long double, glm::qualifier::highp>;
+    using LongDouble3x3 = glm::mat<3, 3, long double, glm::qualifier::highp>;
+    using LongDouble3x4 = glm::mat<3, 4, long double, glm::qualifier::highp>;
+    using LongDouble4x2 = glm::mat<4, 2, long double, glm::qualifier::highp>;
+    using LongDouble4x3 = glm::mat<4, 3, long double, glm::qualifier::highp>;
+    using LongDouble4x4 = glm::mat<4, 4, long double, glm::qualifier::highp>;
+
+#define SF_DEFINE_VEC_TYPES(N)                                                                                         \
+    using Vec##N     = glm::vec<N, float>;                                                                             \
+    using DVec##N    = glm::vec<N, double>;                                                                            \
+    using IVec##N    = glm::vec<N, int>;                                                                               \
+    using UVec##N    = glm::vec<N, unsigned int>;                                                                      \
+    using BVec##N    = glm::vec<N, bool>;                                                                              \
+    using TVec##N    = glm::vec<N, std::uint16_t>;                                                                     \
+    using I8Vec##N   = glm::vec<N, std::int8_t>;                                                                       \
+    using I16Vec##N  = glm::vec<N, std::int16_t>;                                                                      \
+    using I32Vec##N  = glm::vec<N, std::int32_t>;                                                                      \
+    using I64Vec##N  = glm::vec<N, std::int64_t>;                                                                      \
+    using Ui8Vec##N  = glm::vec<N, std::uint8_t>;                                                                      \
+    using Ui16Vec##N = glm::vec<N, std::uint16_t>;                                                                     \
+    using Ui32Vec##N = glm::vec<N, std::uint32_t>;                                                                     \
+    using Ui64Vec##N = glm::vec<N, std::uint64_t>;                                                                     \
+    inline TVec##N MakeTVec##N(std::uint16_t v) noexcept { return TVec##N(v); }
+
+    SF_DEFINE_VEC_TYPES(2)
+    SF_DEFINE_VEC_TYPES(3)
+    SF_DEFINE_VEC_TYPES(4)
+
+    inline TVec2 MakeTVec2(std::uint16_t x, std::uint16_t y) noexcept { return {x, y}; }
+
+// ---------------------------------------------------------------------------
+// Mixed-type operators. Works for any dimension because glm's converting
+// constructors handle IVecN(UVecN) etc. Result type R is the "wider" side.
+// ---------------------------------------------------------------------------
+#define SF_DEFINE_MIXED_OP(OP, A, B, R)                                                                                \
+    inline R operator OP(const A &lhs, const B &rhs) noexcept { return R(lhs) OP R(rhs); }
+
+// Both orderings for one operator
+#define SF_DEFINE_MIXED_OP_SYM(OP, A, B, R)                                                                            \
+    SF_DEFINE_MIXED_OP(OP, A, B, R)                                                                                    \
+    SF_DEFINE_MIXED_OP(OP, B, A, R)
+
+// All four arithmetic operators for a pair of types
+#define SF_DEFINE_MIXED_ARITH(A, B, R)                                                                                 \
+    SF_DEFINE_MIXED_OP_SYM(+, A, B, R)                                                                                 \
+    SF_DEFINE_MIXED_OP_SYM(-, A, B, R)                                                                                 \
+    SF_DEFINE_MIXED_OP_SYM(*, A, B, R)                                                                                 \
+    SF_DEFINE_MIXED_OP_SYM(/, A, B, R)
+
+// Signed/unsigned mixing -> signed result, for each dimension
+#define SF_DEFINE_INT_MIXING(N) SF_DEFINE_MIXED_ARITH(IVec##N, UVec##N, IVec##N)
+
+    SF_DEFINE_INT_MIXING(2)
+    SF_DEFINE_INT_MIXING(3)
+    SF_DEFINE_INT_MIXING(4)
+
+    // Float/int mixing -> float result, if you want it
+#define SF_DEFINE_FLOAT_MIXING(N)                                                                                      \
+    SF_DEFINE_MIXED_ARITH(Vec##N, IVec##N, Vec##N)                                                                     \
+    SF_DEFINE_MIXED_ARITH(Vec##N, UVec##N, Vec##N)
+
+    SF_DEFINE_FLOAT_MIXING(2)
+    SF_DEFINE_FLOAT_MIXING(3)
+    SF_DEFINE_FLOAT_MIXING(4)
+
+#undef SF_DEFINE_FLOAT_MIXING
+#undef SF_DEFINE_INT_MIXING
+#undef SF_DEFINE_MIXED_ARITH
+#undef SF_DEFINE_MIXED_OP_SYM
+#undef SF_DEFINE_MIXED_OP
+#undef SF_DEFINE_VEC_TYPES
+
+
+    template<typename T, typename S>
+    inline constexpr bool SFScalarOk =
+            std::is_arithmetic_v<S> && !std::is_same_v<T, S> && (std::is_floating_point_v<T> || std::is_integral_v<S>);
+
+#define SF_DEFINE_VEC_SCALAR_OP(OP)                                                                                    \
+    template<glm::length_t L, typename T, glm::qualifier Q, typename S, std::enable_if_t<SFScalarOk<T, S>, int> = 0>   \
+    inline glm::vec<L, T, Q> operator OP(const glm::vec<L, T, Q> &v, S s) noexcept                                     \
+    {                                                                                                                  \
+        return v OP static_cast<T>(s);                                                                                 \
+    }                                                                                                                  \
+    template<glm::length_t L, typename T, glm::qualifier Q, typename S, std::enable_if_t<SFScalarOk<T, S>, int> = 0>   \
+    inline glm::vec<L, T, Q> operator OP(S s, const glm::vec<L, T, Q> &v) noexcept                                     \
+    {                                                                                                                  \
+        return static_cast<T>(s) OP v;                                                                                 \
+    }
+
+    SF_DEFINE_VEC_SCALAR_OP(+)
+    SF_DEFINE_VEC_SCALAR_OP(-)
+    SF_DEFINE_VEC_SCALAR_OP(*)
+    SF_DEFINE_VEC_SCALAR_OP(/)
+
+#undef SF_DEFINE_VEC_SCALAR_OP
+
+    using Quaternion = glm::quat;
+
+#define SF_DEFINE_MAT_TYPES(C, R)                                                                                      \
+    using Mat##C##x##R  = glm::mat<C, R, float>;                                                                       \
+    using DMat##C##x##R = glm::mat<C, R, double>;
+
+#define SF_DEFINE_SQUARE_MAT_TYPES(N)                                                                                  \
+    SF_DEFINE_MAT_TYPES(N, N)                                                                                          \
+    using Mat##N  = Mat##N##x##N;                                                                                      \
+    using DMat##N = DMat##N##x##N;
+
+    SF_DEFINE_SQUARE_MAT_TYPES(2)
+    SF_DEFINE_SQUARE_MAT_TYPES(3)
+    SF_DEFINE_SQUARE_MAT_TYPES(4)
+
+    SF_DEFINE_MAT_TYPES(2, 3)
+    SF_DEFINE_MAT_TYPES(2, 4)
+    SF_DEFINE_MAT_TYPES(3, 2)
+    SF_DEFINE_MAT_TYPES(3, 4)
+    SF_DEFINE_MAT_TYPES(4, 2)
+    SF_DEFINE_MAT_TYPES(4, 3)
+
+// ---------------------------------------------------------------------------
+// Mixed float/double operators (square matrices). GLM has explicit converting
+// constructors between mat types, so we promote to double and operate there.
+// Requires the Vec types from your vector header for the mat*vec overloads.
+// ---------------------------------------------------------------------------
+#define SF_DEFINE_MIXED_MAT_OP(OP, A, B, R)                                                                            \
+    inline R operator OP(const A &lhs, const B &rhs) noexcept { return R(lhs) OP R(rhs); }
+
+#define SF_DEFINE_MIXED_MAT_OP_SYM(OP, A, B, R)                                                                        \
+    SF_DEFINE_MIXED_MAT_OP(OP, A, B, R)                                                                                \
+    SF_DEFINE_MIXED_MAT_OP(OP, B, A, R)
+
+// +, -, and * (matrix multiply) between Mat<N> and DMat<N> -> DMat<N>
+#define SF_DEFINE_MIXED_MAT_ARITH(N)                                                                                   \
+    SF_DEFINE_MIXED_MAT_OP_SYM(+, Mat##N, DMat##N, DMat##N)                                                            \
+    SF_DEFINE_MIXED_MAT_OP_SYM(-, Mat##N, DMat##N, DMat##N)                                                            \
+    SF_DEFINE_MIXED_MAT_OP_SYM(*, Mat##N, DMat##N, DMat##N)
+
+// Mat<N> * DVec<N> and DMat<N> * Vec<N> -> DVec<N>
+#define SF_DEFINE_MIXED_MAT_VEC(N)                                                                                     \
+    inline DVec##N operator*(const Mat##N &m, const DVec##N &v) noexcept { return DMat##N(m) * v; }                    \
+    inline DVec##N operator*(const DMat##N &m, const Vec##N &v) noexcept { return m * DVec##N(v); }
+
+    SF_DEFINE_MIXED_MAT_ARITH(2)
+    SF_DEFINE_MIXED_MAT_ARITH(3)
+    SF_DEFINE_MIXED_MAT_ARITH(4)
+
+    SF_DEFINE_MIXED_MAT_VEC(2)
+    SF_DEFINE_MIXED_MAT_VEC(3)
+    SF_DEFINE_MIXED_MAT_VEC(4)
+
+#undef SF_DEFINE_MIXED_MAT_VEC
+#undef SF_DEFINE_MIXED_MAT_ARITH
+#undef SF_DEFINE_MIXED_MAT_OP_SYM
+#undef SF_DEFINE_MIXED_MAT_OP
+#undef SF_DEFINE_SQUARE_MAT_TYPES
+#undef SF_DEFINE_MAT_TYPES
+
 } // namespace SF::Engine
+
+template<>
+struct std::hash<SF::Engine::Quaternion>
+{
+    size_t operator()(const SF::Engine::Quaternion &matrix) const noexcept
+    {
+        size_t seed = 0;
+        SF::Engine::Mathematics::HashCombine(seed, matrix[0]);
+        SF::Engine::Mathematics::HashCombine(seed, matrix[1]);
+        SF::Engine::Mathematics::HashCombine(seed, matrix[2]);
+        SF::Engine::Mathematics::HashCombine(seed, matrix[3]);
+        return seed;
+    }
+}; // namespace std

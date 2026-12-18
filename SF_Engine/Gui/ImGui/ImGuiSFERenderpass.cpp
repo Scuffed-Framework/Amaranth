@@ -1,56 +1,48 @@
 #include "ImGuiSFERenderpass.hpp"
 
+#include <stdexcept>
+
+#include <Engine/Engine.hpp>
+#include <Engine/Log/Log.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
-#include <Rendering/FrameGraph/Stage.hpp>
-#include <Rendering/RHI/Commands/CommandBuffer.hpp>
-#include <Rendering/RenderSystem.hpp>
+#include <Rendering/RHI/Device.hpp>
 
 #include <SDL3/SDL.h>
 #include <tracy/Tracy.hpp>
 
 #include <Configuration/Default/ImGuiDefault.hpp>
-#include <stdexcept>
 #include "CedricGuillemet/ImGuizmo.h"
 #include "epezent/ImPlot.hpp"
 
 namespace SF::Engine
 {
-    ImGuiSFERenderpass::ImGuiSFERenderpass(const Pipeline::Stage &stage) : EngineRenderpass(stage) { Init(); }
-
     ImGuiSFERenderpass::~ImGuiSFERenderpass() { Shutdown(); }
 
-    void ImGuiSFERenderpass::CreateDescriptorPool()
+    void ImGuiSFERenderpass::Declare(PassBuilder &b)
     {
-        auto *logDevice = RenderSystem::Get()->GetLogicalDevice();
+        // Draws on top of whatever the graph already put on the backbuffer. Writing the backbuffer makes this a cull
+        // root; SideEffect() just says so explicitly.
+        b.WriteColor(b.Backbuffer(), 0);
+        b.SideEffect();
 
-        constexpr VkDescriptorPoolSize poolSize{.type            = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-                                                .descriptorCount = 1000};
-
-        VkDescriptorPoolCreateInfo poolInfo{};
-        poolInfo.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        poolInfo.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-        poolInfo.maxSets       = 1000;
-        poolInfo.poolSizeCount = 1;
-        poolInfo.pPoolSizes    = &poolSize;
-
-        RenderSystem::CheckVkResult(vkCreateDescriptorPool(*logDevice, &poolInfo, nullptr, &imguiPool_));
+        Init(b.Targets());
     }
 
-    void ImGuiSFERenderpass::Init()
+    void ImGuiSFERenderpass::Init(const RenderTargetFormats &targets)
     {
         if (s_backendInitialized)
         {
-            // Another instance already owns the context; this instance is a duplicate and should not re-initialize
-            // anything. Log an error because this isn't supposed to happen
+            // Another instance already owns the context; this one is a duplicate and must not re-initialize anything.
             Log::Error("[ImGui Pass Backend] ImGui Backend tried initializing, but was previously initialized!");
             return;
         }
 
-        const auto *renderSystem = RenderSystem::Get();
-        auto *physDevice         = renderSystem->GetPhysicalDevice();
-        auto *logDevice          = renderSystem->GetLogicalDevice();
-        const auto *window       = WindowManager::Get()->GetWindow(0);
+        if (targets.color.empty())
+            throw std::runtime_error("ImGuiSFERenderpass: the pass has no colour attachment");
 
+        RHI::Device &device = RHI::MainDevice();
+
+        const auto *window = WindowManager::Get()->GetWindow(0);
         if (!window)
             throw std::runtime_error("ImGuiSFERenderpass: no window available");
 
@@ -63,54 +55,25 @@ namespace SF::Engine
         io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard | ImGuiConfigFlags_DockingEnable;
         ImGui::StyleColorsDark();
 
-        if (!ImGui_ImplSDL3_InitForVulkan(wnd))
-            throw std::runtime_error("ImGuiSFERenderpass: ImGui_ImplSDL3_InitForVulkan failed");
+        // The platform side is renderer-agnostic; the renderer side is the RHI backend.
+        if (!ImGui_ImplSDL3_InitForOther(wnd))
+            throw std::runtime_error("ImGuiSFERenderpass: ImGui_ImplSDL3_InitForOther failed");
 
-        CreateDescriptorPool();
+        // No render pass object: ImGui's pipeline is built from the attachment formats of this pass.
+        ImGui_ImplRhi_InitInfo initInfo;
+        initInfo.Device             = &device;
+        initInfo.ColorFormat        = targets.color.front();
+        initInfo.DepthFormat        = targets.depth;
+        initInfo.Samples            = 1; // the backbuffer is never MSAA
+        initInfo.ShaderPath         = GetExecutablePath() / "Shaders/ImGui/ImGui.shader";
+        initInfo.InstallImGuiBridge = true; // engine images ask the RHI for an ImGui texture id
 
-        const auto *renderStage = renderSystem->GetRenderStage(GetStage().first);
-
-        // No VkRenderPass anymore: ImGui builds its pipeline for dynamic rendering, so it needs the
-        // attachment formats of the subpass it draws into.
-        const auto formats = renderStage->GetSubpassFormats(GetStage().second);
-        if (formats.color.empty())
-            throw std::runtime_error("ImGuiSFERenderpass: target subpass has no colour attachment");
-
-        // ImGui keeps this pointer for as long as its pipeline can be (re)created, so the format
-        // must outlive Init(): static storage. ImGui draws into one colour target.
-        static VkFormat s_imguiColorFormat = VK_FORMAT_UNDEFINED;
-        s_imguiColorFormat                 = formats.color.front();
-
-        VkPipelineRenderingCreateInfo renderingInfo{};
-        renderingInfo.sType                   = VK_STRUCTURE_TYPE_PIPELINE_RENDERING_CREATE_INFO;
-        renderingInfo.colorAttachmentCount    = 1;
-        renderingInfo.pColorAttachmentFormats = &s_imguiColorFormat;
-        renderingInfo.depthAttachmentFormat   = formats.depth;
-
-        ImGui_ImplVulkan_InitInfo initInfo{};
-        initInfo.ApiVersion      = VK_API_VERSION_1_2;
-        initInfo.Instance        = renderSystem->GetInstance()->GetInstance();
-        initInfo.PhysicalDevice  = physDevice->GetPhysicalDevice();
-        initInfo.Device          = logDevice->GetLogicalDevice();
-        initInfo.QueueFamily     = logDevice->GetGraphicsFamily();
-        initInfo.Queue           = logDevice->GetGraphicsQueue();
-        initInfo.PipelineCache   = renderSystem->GetPipelineCache();
-        initInfo.DescriptorPool  = imguiPool_;
-        initInfo.MinImageCount   = 2;
-        initInfo.ImageCount      = renderSystem->GetSwapchain(0)->GetImageCount();
-        initInfo.Allocator       = nullptr;
-        initInfo.CheckVkResultFn = [](const VkResult r) { RenderSystem::CheckVkResult(r); };
-
-        initInfo.UseDynamicRendering                          = true;
-        initInfo.PipelineInfoMain.PipelineRenderingCreateInfo = renderingInfo;
-        // ImGui renders into the swapchain subpass which is always 1x (non-multisampled).
-        // Passing physDevice->GetMsaaSamples() here would cause a spec violation because
-        // the swapchain attachment sample count is 1x regardless of device MSAA capability.
-        initInfo.PipelineInfoMain.MSAASamples =
-                renderStage->IsMultisampled(GetStage().second) ? physDevice->GetMsaaSamples() : VK_SAMPLE_COUNT_1_BIT;
-
-        if (!ImGui_ImplVulkan_Init(&initInfo))
-            throw std::runtime_error("ImGuiSFERenderpass: ImGui_ImplVulkan_Init failed");
+        if (!ImGui_ImplRhi_Init(initInfo))
+        {
+            ImGui_ImplSDL3_Shutdown();
+            ImGui::DestroyContext();
+            throw std::runtime_error("ImGuiSFERenderpass: ImGui_ImplRhi_Init failed");
+        }
 
         initialized_         = true;
         s_backendInitialized = true;
@@ -123,17 +86,10 @@ namespace SF::Engine
         if (!initialized_)
             return;
 
-        vkDeviceWaitIdle(*RenderSystem::Get()->GetLogicalDevice());
-
-        ImGui_ImplVulkan_Shutdown();
+        // ImGui_ImplRhi_Shutdown waits for the device and clears RHI::ImGuiBridge.
+        ImGui_ImplRhi_Shutdown();
         ImGui_ImplSDL3_Shutdown();
         ImGui::DestroyContext();
-
-        if (imguiPool_ != VK_NULL_HANDLE)
-        {
-            vkDestroyDescriptorPool(*RenderSystem::Get()->GetLogicalDevice(), imguiPool_, nullptr);
-            imguiPool_ = VK_NULL_HANDLE;
-        }
 
         initialized_         = false;
         s_backendInitialized = false;
@@ -146,14 +102,14 @@ namespace SF::Engine
             drawCallback_();
     }
 
-    void ImGuiSFERenderpass::Render(const CommandBuffer &commandBuffer)
+    void ImGuiSFERenderpass::Execute(PassContext &ctx)
     {
         if (!initialized_)
             return;
 
         {
             ZoneScopedN("ImGui NewFrame");
-            ImGui_ImplVulkan_NewFrame();
+            ImGui_ImplRhi_NewFrame();
             ImGui_ImplSDL3_NewFrame();
             ImGui::NewFrame();
             ImGuizmo::BeginFrame();
@@ -169,10 +125,13 @@ namespace SF::Engine
             ZoneScopedN("ImGui::Render");
             ImGui::Render();
         }
+
+        // The graph has opened the dynamic-rendering scope over the backbuffer and set viewport + scissor; ImGui
+        // records straight into the same command list.
         if (ImDrawData *drawData = ImGui::GetDrawData(); drawData && drawData->TotalVtxCount > 0)
         {
-            ZoneScopedN("ImGui_ImplVulkan_RenderDrawData");
-            ImGui_ImplVulkan_RenderDrawData(drawData, commandBuffer);
+            ZoneScopedN("ImGui_ImplRhi_RenderDrawData");
+            ImGui_ImplRhi_RenderDrawData(drawData, ctx.Cmd());
         }
     }
 } // namespace SF::Engine

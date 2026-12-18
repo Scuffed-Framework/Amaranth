@@ -1,193 +1,94 @@
 #include "ComputePipeline.hpp"
 
+#include <stdexcept>
+
 #include <Engine/Engine.hpp>
 #include <Engine/Log/Log.hpp>
 #include <Rendering/RHI/Shaders/Parser/Parser.hpp>
-#include <Rendering/RenderSystem.hpp>
-#include <Rendering/SharedSamplers.hpp>
-#include <stdexcept>
 
 namespace SF::Engine
 {
-    ComputePipeline::ComputePipeline(std::filesystem::path shaderStage, std::vector<Shader::Define> defines,
-                                     const bool pushDescriptors, std::vector<VkDescriptorSetLayout> additionalLayouts,
-                                     const UVec3 localSize) :
-        shaderStage(std::move(shaderStage)), defines(std::move(defines)), pushDescriptors(pushDescriptors),
-        additionalLayouts(std::move(additionalLayouts)), localSize(localSize)
+    ComputePipeline::ComputePipeline(const File &shaderStage, std::vector<Shader::Define> defines,
+                                     std::vector<RHI::RhiBindLayout> additionalLayouts, const Ui8Vec3 localSize,
+                                     std::string entry) :
+        shaderStage_(std::move(shaderStage)), defines_(std::move(defines)),
+        additionalLayouts_(std::move(additionalLayouts)), localSize_(localSize), entry_(std::move(entry))
     {
-        if (localSize.x == 0 || localSize.y == 0 || localSize.z == 0)
+        if (localSize_.x == 0 || localSize_.y == 0 || localSize_.z == 0)
             throw std::runtime_error("ComputePipeline: localSize components must be non-zero");
 
-        device_ = *RenderSystem::Get()->GetLogicalDevice();
-        CreateShaderProgram("");
-        CreateDescriptorLayout();
-        CreateDescriptorPool();
-        CreatePipelineLayout();
-        CreatePipelineCompute();
+        CreateShaderProgram();
+        // Compute sets are plain (not update-after-bind), as before.
+        BuildLayouts(*shader_, additionalLayouts_, /*updateAfterBind=*/false, shaderStage_.GetName().c_str());
+
+        auto created = MakePipeline();
+        if (!created)
+            throw std::runtime_error("CreateComputePipeline failed for '" + shaderStage_.GetName() +
+                                     "': " + RHI::ToString(created.error()));
+        pipeline_ = *created;
     }
 
-    ComputePipeline::ComputePipeline(std::filesystem::path shaderStage, const std::string &entry,
-                                     std::vector<Shader::Define> defines, const bool pushDescriptors,
-                                     std::vector<VkDescriptorSetLayout> additionalLayouts, const UVec3 localSize) :
-        shaderStage(std::move(shaderStage)), defines(std::move(defines)), pushDescriptors(pushDescriptors),
-        additionalLayouts(std::move(additionalLayouts)), localSize(localSize), entryOpt(entry)
+    void ComputePipeline::CreateShaderProgram()
     {
-        if (localSize.x == 0 || localSize.y == 0 || localSize.z == 0)
-            throw std::runtime_error("ComputePipeline: localSize components must be non-zero");
-
-        device_ = *RenderSystem::Get()->GetLogicalDevice();
-        CreateShaderProgram(entry);
-        CreateDescriptorLayout();
-        CreateDescriptorPool();
-        CreatePipelineLayout();
-        CreatePipelineCompute();
-    }
-
-
-    ComputePipeline::~ComputePipeline()
-    {
-        // Use stored device handle : RenderSystem::Get() may be dead during shutdown.
-        if (device_ == VK_NULL_HANDLE)
-            return;
-        vkDestroyPipeline(device_, pipeline, nullptr);
-        vkDestroyPipelineLayout(device_, pipelineLayout, nullptr);
-        vkDestroyDescriptorSetLayout(device_, descriptorSetLayout, nullptr);
-        vkDestroyDescriptorPool(device_, descriptorPool, nullptr);
-    }
-
-    void ComputePipeline::CreateShaderProgram(const std::string &entry)
-    {
-        auto *dev = RenderSystem::Get()->GetLogicalDevice();
-
         Shaders::ShaderParser parser;
-        Log::Info("Loading compute shader: {} (cwd={})", shaderStage.string(), GetExecutablePath().string());
+        Log::Info("Loading compute shader: {}", shaderStage_.GetName());
 
-        const auto parsedOpt = parser.parse(std::filesystem::path(GetExecutablePath() / shaderStage).string());
+        const auto parsedOpt = parser.parse(File::OpenAsset(shaderStage_.GetName()).ReadAllText());
         if (!parsedOpt)
-            throw std::runtime_error("Failed to parse compute shader '" + shaderStage.string() +
+            throw std::runtime_error("Failed to parse compute shader '" + shaderStage_.GetName() +
                                      "': " + parser.getLastError());
 
-        std::optional<Shaders::CompiledShader> compiledOpt;
-        if (!entry.empty())
-            compiledOpt = parser.compile(*parsedOpt, Shaders::ShaderStage::Compute, defines, entry);
-        else
-            compiledOpt = parser.compile(*parsedOpt, Shaders::ShaderStage::Compute, defines);
-
+        const auto compiledOpt = parser.compile(*parsedOpt, Shaders::ShaderStage::Compute, defines_, entry_);
         if (!compiledOpt)
-            throw std::runtime_error("Failed to compile compute shader '" + shaderStage.string() +
+            throw std::runtime_error("Failed to compile compute shader '" + shaderStage_.GetName() +
                                      "': " + parser.getLastError());
 
-        shader = Shader::CreateComputeFromSPIRV(*dev, compiledOpt->spirv);
-        if (!shader)
-            throw std::runtime_error("Failed to create Vulkan compute shader from SPIR-V");
+        const std::string name = shaderStage_.GetName();
+        shader_                = Shader::CreateComputeFromSPIRV(compiledOpt->spirv, name.c_str());
+        if (!shader_)
+            throw std::runtime_error("Failed to create RHI compute shader for '" + shaderStage_.GetName() + "'");
     }
 
-    void ComputePipeline::CreateDescriptorLayout()
+    RHI::Expected<RHI::RhiPipeline> ComputePipeline::MakePipeline() const
     {
-        auto *dev            = RenderSystem::Get()->GetLogicalDevice();
-        const auto &bindings = shader->GetDescriptorBindings();
+        const std::string name = shaderStage_.GetName();
 
-        layoutBindings_.clear();
-        for (const auto &b: bindings)
-            layoutBindings_.insert(b.binding);
-
-        VkDescriptorSetLayoutCreateInfo info{};
-        info.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        info.flags        = pushDescriptors ? VK_DESCRIPTOR_SET_LAYOUT_CREATE_PUSH_DESCRIPTOR_BIT_KHR : 0;
-        info.bindingCount = static_cast<uint32_t>(bindings.size());
-        info.pBindings    = bindings.data();
-
-        RenderSystem::CheckVkResult(vkCreateDescriptorSetLayout(*dev, &info, nullptr, &descriptorSetLayout));
+        RHI::ComputePipelineDesc desc;
+        desc.shader    = shader_->GetHandle(RHI::ShaderStage::Compute);
+        desc.layout    = layoutDesc_;
+        desc.debugName = name.c_str();
+        return RHI::MainDevice().CreateComputePipeline(desc);
     }
 
-    void ComputePipeline::CreateDescriptorPool()
+    void ComputePipeline::Dispatch(RHI::CommandList &cmd, const Ui8Vec3 &extent, const Ui8Vec3 &localSize) const
     {
-        auto *dev            = RenderSystem::Get()->GetLogicalDevice();
-        const auto &bindings = shader->GetDescriptorBindings();
+        Ui8Vec3 local = localSize;
+        if (local.x == 0 || local.y == 0 || local.z == 0)
+        {
+            const auto &reflected = shader_->GetLocalSize();
+            local = reflected[0] && reflected[1] && reflected[2] ? Ui8Vec3{reflected[0], reflected[1], reflected[2]}
+                                                                 : localSize_;
+        }
 
-        std::map<VkDescriptorType, uint32_t> counts;
-        for (const auto &b: bindings)
-            counts[b.descriptorType] += b.descriptorCount;
-
-        for (const VkDescriptorType type:
-             {VK_DESCRIPTOR_TYPE_SAMPLER, VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE, VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER,
-              VK_DESCRIPTOR_TYPE_STORAGE_IMAGE, VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER, VK_DESCRIPTOR_TYPE_STORAGE_BUFFER})
-            counts[type] = max(counts[type], 4u);
-
-        std::vector<VkDescriptorPoolSize> sizes;
-        for (const auto &[type, count]: counts)
-            sizes.push_back({.type = type, .descriptorCount = count * 64});
-
-        if (sizes.empty())
-            sizes.push_back({.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER, .descriptorCount = 1});
-
-        VkDescriptorPoolCreateInfo info{};
-        info.sType         = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
-        info.flags         = VK_DESCRIPTOR_POOL_CREATE_FREE_DESCRIPTOR_SET_BIT;
-        info.maxSets       = 64;
-        info.poolSizeCount = static_cast<uint32_t>(sizes.size());
-        info.pPoolSizes    = sizes.data();
-
-        RenderSystem::CheckVkResult(vkCreateDescriptorPool(*dev, &info, nullptr, &descriptorPool));
+        cmd.Dispatch(Mathematics::CeilDiv(extent.x, local.x), Mathematics::CeilDiv(extent.y, local.y),
+                     Mathematics::CeilDiv(extent.z, local.z));
     }
 
-    void ComputePipeline::CreatePipelineLayout()
+    bool ComputePipeline::ReloadShader(std::span<const uint32_t> newSpirv)
     {
-        auto *dev       = RenderSystem::Get()->GetLogicalDevice();
-        const auto &pcs = shader->GetPushConstants();
+        if (!shader_->Reload(newSpirv, RHI::ShaderStage::Compute))
+            return false;
 
-        std::vector<VkPushConstantRange> ranges;
-        for (const auto &[offset, size, stageFlags]: pcs)
-            ranges.push_back({.stageFlags = stageFlags, .offset = offset, .size = size});
+        auto created = MakePipeline();
+        if (!created)
+        {
+            Log::Error("ComputePipeline reload failed for '{}': {} (keeping the previous pipeline)",
+                       shaderStage_.GetName(), RHI::ToString(created.error()));
+            return false;
+        }
 
-        std::vector<VkDescriptorSetLayout> setLayouts;
-        setLayouts.reserve(2 + additionalLayouts.size());
-        setLayouts.push_back(descriptorSetLayout);
-        setLayouts.push_back(SharedSamplers::GetSharedSamplerSetLayout());
-        setLayouts.insert(setLayouts.end(), additionalLayouts.begin(), additionalLayouts.end());
-
-        VkPipelineLayoutCreateInfo info{};
-        info.sType                  = VK_STRUCTURE_TYPE_PIPELINE_LAYOUT_CREATE_INFO;
-        info.setLayoutCount         = static_cast<uint32_t>(setLayouts.size());
-        info.pSetLayouts            = setLayouts.data();
-        info.pushConstantRangeCount = static_cast<uint32_t>(ranges.size());
-        info.pPushConstantRanges    = ranges.data();
-
-        RenderSystem::CheckVkResult(vkCreatePipelineLayout(*dev, &info, nullptr, &pipelineLayout));
-    }
-
-    void ComputePipeline::CreatePipelineCompute()
-    {
-        auto *dev        = RenderSystem::Get()->GetLogicalDevice();
-        const auto cache = RenderSystem::Get()->GetPipelineCache();
-
-        const auto &stages = shader->GetPipelineStages();
-        if (stages.empty())
-            throw std::runtime_error("Compute shader has no pipeline stages after reflection");
-
-        VkComputePipelineCreateInfo info{};
-        info.sType  = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
-        info.stage  = stages[0];
-        info.layout = pipelineLayout;
-
-        Log::Info("Creating compute pipeline for: {}", shaderStage.string());
-        RenderSystem::CheckVkResult(vkCreateComputePipelines(*dev, cache, 1, &info, nullptr, &pipeline));
-        Log::Info("Compute pipeline created successfully");
-    }
-
-    void ComputePipeline::Dispatch(const CommandBuffer &commandBuffer, const UVec3 &extent,
-                                   const UVec3 &localSize) const
-    {
-        const UVec3 groupCount{Mathematics::CeilDiv(extent.x, localSize.x), Mathematics::CeilDiv(extent.y, localSize.y),
-                               Mathematics::CeilDiv(extent.z, localSize.z)};
-
-        vkCmdDispatch(commandBuffer, groupCount.x, groupCount.y, groupCount.z);
-    }
-
-    void ComputePipeline::ReloadShader(const std::vector<uint32_t> &newSpirv) const
-    {
-        auto *dev = RenderSystem::Get()->GetLogicalDevice();
-        vkDeviceWaitIdle(*dev);
-        shader->Reload(newSpirv, VK_SHADER_STAGE_COMPUTE_BIT);
+        DestroyPipeline(); // deferred: safe while frames using the old pipeline are in flight
+        pipeline_ = *created;
+        return true;
     }
 } // namespace SF::Engine

@@ -1,0 +1,4 @@
+sources:
+  "3.2.3.0":
+    url: "https://github.com/AcademySoftwareFoundation/OpenImageIO/releases/download/v3.2.3.0/OpenImageIO-3.2.3.0.tar.gz"
+    sha256: "a15fa20f58fde9647392d003957041be44bce6ff94c18e32f6b87fc013cc9f38"

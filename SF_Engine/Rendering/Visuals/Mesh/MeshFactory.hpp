@@ -1,16 +1,14 @@
 #pragma once
 
-#include <Math/BasicMath.hpp>
-#include <memory>
 #include <numbers>
 #include "Mesh.hpp"
 
 namespace SF::Engine::MeshFactory
 {
     /** @brief Unit cube (1x1x1, centred at origin). 24 vertices, per-face normals. */
-    inline std::unique_ptr<Mesh> CreateCube()
+    inline Model CreateCube()
     {
-        const std::vector<Vertex> verts = {
+        const std::vector verts = {
                 // Front (+Z)
                 MakeVertex({-0.5f, -0.5f, 0.5f}, {0, 0, 1}, {0, 0}, {1, 0, 0}),
                 MakeVertex({0.5f, -0.5f, 0.5f}, {0, 0, 1}, {1, 0}, {1, 0, 0}),
@@ -48,20 +46,20 @@ namespace SF::Engine::MeshFactory
                 12, 13, 14, 14, 15, 12, 16, 17, 18, 18, 19, 16, 20, 21, 22, 22, 23, 20,
         };
 
-        return std::make_unique<Mesh>(verts, idx);
+        return Model{verts, idx};
     }
 
     /** @brief Unit quad on the XY plane, facing +Z. */
-    inline std::unique_ptr<Mesh> CreateQuad()
+    inline Model CreateQuad()
     {
-        const std::vector<Vertex> verts = {
+        const std::vector verts = {
                 MakeVertex({-0.5f, -0.5f, 0}, {0, 0, 1}, {0, 0}, {1, 0, 0}),
                 MakeVertex({0.5f, -0.5f, 0}, {0, 0, 1}, {1, 0}, {1, 0, 0}),
                 MakeVertex({0.5f, 0.5f, 0}, {0, 0, 1}, {1, 1}, {1, 0, 0}),
                 MakeVertex({-0.5f, 0.5f, 0}, {0, 0, 1}, {0, 1}, {1, 0, 0}),
         };
         const std::vector<uint32_t> idx = {0, 1, 2, 2, 3, 0};
-        return std::make_unique<Mesh>(verts, idx);
+        return Model{verts, idx};
     }
 
     /**
@@ -69,7 +67,7 @@ namespace SF::Engine::MeshFactory
      * @param stacks  Latitude subdivisions (min 2).
      * @param slices  Longitude subdivisions (min 3).
      */
-    inline std::unique_ptr<Mesh> CreateSphere(uint32_t stacks = 16, uint32_t slices = 32)
+    inline Model CreateSphere(uint32_t stacks = 16, uint32_t slices = 32)
     {
         std::vector<Vertex> verts;
         std::vector<uint32_t> idx;
@@ -99,6 +97,6 @@ namespace SF::Engine::MeshFactory
             }
         }
 
-        return std::make_unique<Mesh>(verts, idx);
+        return Model{verts, idx};
     }
 } // namespace SF::Engine::MeshFactory

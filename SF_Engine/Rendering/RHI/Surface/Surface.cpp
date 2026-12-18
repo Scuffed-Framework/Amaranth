@@ -1,72 +1,95 @@
+#include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/RHI/Surface/Surface.hpp>
-
-#include <Rendering/RHI/Adapter/Instance.hpp>
-#include <Rendering/RHI/Adapter/LogicalDevice.hpp>
-#include <Rendering/RHI/Adapter/PhysicalDevice.hpp>
-#include <Rendering/RenderSystem.hpp>
-#include "../../../Platform/Windowing/WindowManager.hpp"
 
 namespace SF::Engine
 {
-    Surface::Surface(const Instance &instance, const PhysicalDevice &physicalDevice, const LogicalDevice &logicalDevice,
-                     const Window &window) :
-        instance(instance), physicalDevice(physicalDevice), logicalDevice(logicalDevice), window(window)
+    RHI::Expected<std::unique_ptr<Surface>> Surface::Create(RHI::Device &device, const Window &window,
+                                                            const Config &config)
     {
-        // Creates the surface.
-        RenderSystem::CheckVkResult(window.CreateSurface(instance, nullptr, &surface));
+        std::unique_ptr<Surface> self(new Surface(device, window));
 
-        uint32_t surfaceFormatCount = 0;
-        vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice.GetPhysicalDevice(), surface, &surfaceFormatCount, nullptr);
-        std::vector<VkSurfaceFormatKHR> surfaceFormats(surfaceFormatCount);
-        vkGetPhysicalDeviceSurfaceFormatsKHR(physicalDevice.GetPhysicalDevice(), surface, &surfaceFormatCount,
-                                             surfaceFormats.data());
+        const Ui32Vec2 ext = window.GetSize();
 
-        if (surfaceFormatCount == 1 && surfaceFormats[0].format == VK_FORMAT_UNDEFINED)
+        RHI::SwapchainDesc desc{};
+        desc.nativeWindow  = GetNativeWindowHandle(window);
+        desc.nativeDisplay = GetNativeDisplayHandle(window.GetCurrentMonitor()->GetMonitor(), window);
+        desc.width         = ext.x;
+        desc.height        = ext.y;
+        desc.imageCount    = config.imageCount;
+        desc.format        = config.format;
+        desc.present       = config.present;
+        desc.hdr           = config.hdr;
+
+        auto sc = device.CreateSwapchain(desc);
+        if (!sc)
+            return std::unexpected(sc.error());
+
+        self->swapchain = *sc;
+        self->width     = ext.x;
+        self->height    = ext.y;
+        return self;
+    }
+
+    Surface::~Surface()
+    {
+        // Destroy is deferred by the device; no GPU wait needed here.
+        if (swapchain)
+            device.Destroy(swapchain);
+    }
+
+    RHI::Result Surface::Resize()
+    {
+        const Ui32Vec2 ext = window.GetSize();
+
+        // Minimized: a 0x0 swapchain is invalid. Remember to resize once the window comes back.
+        if (ext.x == 0 || ext.y == 0)
         {
-            format.format     = VK_FORMAT_B8G8R8A8_UNORM;
-            format.colorSpace = surfaceFormats[0].colorSpace;
-        } else
-        {
-            // Iterate over the list of available surface format and
-            // check for the presence of VK_FORMAT_B8G8R8A8_UNORM
-            bool found_B8G8R8A8_UNORM = false;
-
-            for (auto &surfaceFormat: surfaceFormats)
-            {
-                if (surfaceFormat.format == VK_FORMAT_B8G8R8A8_UNORM)
-                {
-                    format.format        = surfaceFormat.format;
-                    format.colorSpace    = surfaceFormat.colorSpace;
-                    found_B8G8R8A8_UNORM = true;
-                    break;
-                }
-            }
-
-            // In case VK_FORMAT_B8G8R8A8_UNORM is not available
-            // select the first available color format
-            if (!found_B8G8R8A8_UNORM)
-            {
-                format.format     = surfaceFormats[0].format;
-                format.colorSpace = surfaceFormats[0].colorSpace;
-            }
+            width = height = 0;
+            needsResize    = true;
+            return RHI::Result::Ok;
         }
 
-        // Check for presentation support.
-        VkBool32 presentSupport;
-        vkGetPhysicalDeviceSurfaceSupportKHR(physicalDevice.GetPhysicalDevice(), logicalDevice.GetPresentFamily(),
-                                             surface, &presentSupport);
+        if (!needsResize && ext.x == width && ext.y == height)
+            return RHI::Result::Ok;
 
-        if (!presentSupport)
-            throw std::runtime_error("Present queue family does not have presentation support");
+        const RHI::Result r = device.ResizeSwapchain(swapchain, ext.x, ext.y);
+        if (r == RHI::Result::Ok)
+        {
+            width       = ext.x;
+            height      = ext.y;
+            needsResize = false;
+        }
+        return r;
     }
 
-    VkSurfaceCapabilitiesKHR Surface::GetCapabilities() const
+    RHI::Result Surface::Acquire(RHI::SwapchainImage &out)
     {
-        // Always re-query : cached capabilities go stale after minimize/restore
-        // and will cause swapchain creation to fail with invalid extents
-        vkGetPhysicalDeviceSurfaceCapabilitiesKHR(physicalDevice.GetPhysicalDevice(), surface, &capabilities);
-        return capabilities;
+        if (needsResize || IsMinimized())
+        {
+            if (const RHI::Result r = Resize(); r != RHI::Result::Ok)
+                return r;
+            if (IsMinimized())
+                return RHI::Result::NotReady;
+        }
+
+        RHI::Result r = device.AcquireNextImage(swapchain, out);
+        if (r == RHI::Result::SwapchainOutOfDate)
+        {
+            needsResize = true;
+            if (r = Resize(); r != RHI::Result::Ok)
+                return r;
+            if (IsMinimized())
+                return RHI::Result::NotReady;
+            r = device.AcquireNextImage(swapchain, out);
+        }
+        return r;
     }
 
-    Surface::~Surface() { vkDestroySurfaceKHR(instance, surface, nullptr); }
+    RHI::Result Surface::Present()
+    {
+        const RHI::Result r = device.Present(swapchain);
+        if (r == RHI::Result::SwapchainOutOfDate)
+            needsResize = true;
+        return r;
+    }
 } // namespace SF::Engine

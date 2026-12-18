@@ -1,28 +1,30 @@
 #pragma once
-#include <Rendering/RHI/Commands/CommandBuffer.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
+
+#include <memory>
+
+#include <Rendering/RHI/Descriptors/BindGroup.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
-#include <memory>
 
 namespace SF::Engine
 {
+    /// Atmosphere transmittance LUT (rgba16f). Static for a given atmosphere: baked once, blocking, at startup.
     class TransmittanceLUT
     {
     public:
-        // 256×64 is the standard starter size
+        // 256x64 is the standard starter size
         explicit TransmittanceLUT(uint32_t width = 256, uint32_t height = 64);
 
-        // Returns the baked texture  pass to AtmosphereSFERenderpass
-        Image2d *GetTexture() const { return texture_.get(); }
+        /// The baked texture (resting layout: ShaderReadOnly). Pass to the LUTs / passes that sample it.
+        [[nodiscard]] Image2d *GetTexture() const { return texture_.get(); }
 
-        // Call once after construction (or when params change)
-        void Bake(const CommandBuffer &cmd);
+        /// (Re)bakes the LUT and blocks until it completes. Call at init or when atmosphere parameters change;
+        /// never per frame.
+        void Bake();
 
     private:
         std::unique_ptr<Image2d> texture_;
         std::unique_ptr<ComputePipeline> pipeline_;
-        std::unique_ptr<DescriptorSet> descSet_;
-        bool baked_ = false;
+        std::unique_ptr<BindGroup> group_;
     };
-}
+} // namespace SF::Engine

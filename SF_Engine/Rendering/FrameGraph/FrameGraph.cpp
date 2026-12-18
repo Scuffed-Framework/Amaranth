@@ -5,182 +5,455 @@
 #include <set>
 
 #include <Engine/Log/Log.hpp>
-#include <Rendering/RHI/Images/Image.hpp>
-#include <Rendering/RenderSystem.hpp>
+
+#include "FrameGraphPass.hpp"
 
 namespace SF::Engine
 {
-    ResourceHandle FrameGraph::ImportResource(std::string name, std::function<Texture()> resolve,
-                                              const ResourceState &initialState, const VkImageLayout restLayout)
+    namespace
     {
-        assert(resourcesByName.find(name) == resourcesByName.end() &&
-               "FrameGraph::ImportResource: a resource with this name is already registered");
+        using RHI::ResourceState;
 
-        const auto handle = static_cast<ResourceHandle>(resources.size());
-        resourcesByName.emplace(name, handle);
-        resources.push_back(ResourceEntry{
-                .name                     = std::move(name),
-                .resolve                  = std::move(resolve),
-                .state                    = initialState,
-                .lastView                 = VK_NULL_HANDLE,
-                .seenAttachmentGeneration = 0,
-                .generation               = 0,
-                .transient                = std::nullopt,
-                .restLayout               = VK_IMAGE_LAYOUT_UNDEFINED,
-        });
-        resources.back().restLayout = restLayout;
-        return handle;
-    }
-
-    ResourceHandle FrameGraph::FindResource(std::string_view name) const
-    {
-        // std::string(name) rather than a transparent-hash lookup: this only ever runs at
-        // graph-setup time (a handful of calls total), never per frame, so the extra
-        // allocation is a non-issue and not worth widening the map's hasher/comparator for.
-        if (const auto it = resourcesByName.find(std::string(name)); it != resourcesByName.end())
-            return it->second;
-        return static_cast<ResourceHandle>(-1);
-    }
-
-    ResourceHandle FrameGraph::RequireResource(std::string_view name) const
-    {
-        const auto handle = FindResource(name);
-        assert(handle != static_cast<ResourceHandle>(-1) &&
-               "FrameGraph::RequireResource: no resource registered with this name");
-        return handle;
-    }
-
-    Texture FrameGraph::Resolve(ResourceHandle resource, uint64_t *outGeneration) const
-    {
-        assert(resource < resources.size() && "FrameGraph::Resolve: invalid resource handle");
-        const auto &entry = resources[resource];
-        const Texture tex = entry.resolve ? entry.resolve() : Texture{};
-
-        // "Same resource" = same view AND same engine attachment generation. A recycled view
-        // handle value after a rebuild would otherwise look unchanged and leave descriptors
-        // pointing at a destroyed image (the GPU-hang bug RenderSystem::GetAttachmentGeneration()
-        // exists to prevent). Over-invalidates on resize, which only costs a descriptor rewrite.
-        const uint64_t attachmentGen = RenderSystem::Get()->GetAttachmentGeneration();
-        if (entry.seenAttachmentGeneration != attachmentGen || entry.lastView != tex.view)
+        ResourceState StateFor(const ResourceUsage usage)
         {
-            entry.seenAttachmentGeneration = attachmentGen;
-            entry.lastView                 = tex.view;
-            ++entry.generation;
+            switch (usage)
+            {
+                case ResourceUsage::ColorAttachment:
+                    return ResourceState::RenderTarget;
+                case ResourceUsage::DepthStencilAttachment:
+                    return ResourceState::DepthWrite;
+                case ResourceUsage::DepthStencilRead:
+                    return ResourceState::DepthRead;
+                case ResourceUsage::SampledTexture:
+                    return ResourceState::ShaderResource;
+                case ResourceUsage::StorageRead:
+                case ResourceUsage::StorageWrite:
+                    return ResourceState::UnorderedAccess;
+                case ResourceUsage::TransferSrc:
+                    return ResourceState::CopySource;
+                case ResourceUsage::TransferDst:
+                    return ResourceState::CopyDest;
+                default:
+                    return ResourceState::Undefined;
+            }
         }
 
+        bool IsWriteUsage(const ResourceUsage usage)
+        {
+            return usage == ResourceUsage::ColorAttachment || usage == ResourceUsage::DepthStencilAttachment ||
+                   usage == ResourceUsage::StorageWrite || usage == ResourceUsage::TransferDst;
+        }
+
+        bool IsReadOnlyState(const ResourceState s)
+        {
+            return s == ResourceState::ShaderResource || s == ResourceState::DepthRead ||
+                   s == ResourceState::CopySource || s == ResourceState::Present;
+        }
+
+        RHI::ImageUsageFlags UsageFlagsFor(const ResourceUsage usage)
+        {
+            using U = RHI::ImageUsageFlags;
+            switch (usage)
+            {
+                case ResourceUsage::ColorAttachment:
+                    return U::ColorAttachment;
+                case ResourceUsage::DepthStencilAttachment:
+                case ResourceUsage::DepthStencilRead:
+                    return U::DepthStencil | U::Sampled; // read-only depth can be sampled in the same pass
+                case ResourceUsage::SampledTexture:
+                    return U::Sampled;
+                case ResourceUsage::StorageRead:
+                case ResourceUsage::StorageWrite:
+                    return U::Storage;
+                case ResourceUsage::TransferSrc:
+                    return U::TransferSrc;
+                case ResourceUsage::TransferDst:
+                    return U::TransferDst;
+                default:
+                    return U::None;
+            }
+        }
+
+        constexpr uint64_t SubKey(uint32_t baseMip, uint32_t mipCount, uint32_t baseLayer, uint32_t layerCount,
+                                  bool asArray)
+        {
+            return (static_cast<uint64_t>(baseMip & 0x7FFF) << 48) | (static_cast<uint64_t>(mipCount & 0xFFFF) << 32) |
+                   (static_cast<uint64_t>(baseLayer & 0xFFFF) << 16) | static_cast<uint64_t>(layerCount & 0xFFFF) |
+                   (asArray ? (1ull << 63) : 0ull);
+        }
+
+        constexpr uint32_t kExternalSlotBase = 0x80000000u;
+    } // namespace
+
+    // ------------------------------------------------------------------------------------------
+    // PassNode helpers
+    // ------------------------------------------------------------------------------------------
+
+    bool FrameGraph::PassNode::Creates(const ResourceHandle id) const
+    {
+        return std::ranges::any_of(creates, [id](const Access &a) { return a.id == id; });
+    }
+
+    bool FrameGraph::PassNode::Touches(const ResourceHandle id) const
+    {
+        const auto has = [id](const Access &a) { return a.id == id; };
+        return std::ranges::any_of(creates, has) || std::ranges::any_of(reads, has) ||
+               std::ranges::any_of(writes, has);
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Construction / resources
+    // ------------------------------------------------------------------------------------------
+
+    FrameGraph::FrameGraph()
+    {
+        ResourceEntry bb;
+        bb.name              = "backbuffer";
+        bb.kind              = ResourceEntry::Kind::Backbuffer;
+        bb.state             = ResourceState::Undefined;
+        backbuffer_          = 0;
+        resourcesByName_["backbuffer"] = backbuffer_;
+        resources_.push_back(std::move(bb));
+    }
+
+    FrameGraph::~FrameGraph()
+    {
+        if (!RHI::HasMainDevice())
+            return;
+
+        RHI::Device &dev = RHI::MainDevice();
+        for (auto &p: physicals_)
+            FreePhysical(p);
+        for (auto &e: resources_)
+        {
+            for (const auto &[key, view]: e.subViews)
+                dev.Destroy(view);
+            e.subViews.clear();
+        }
+    }
+
+    ResourceHandle FrameGraph::ImportImage(std::string name, std::function<GraphImage()> resolve,
+                                           const RHI::ResourceState restState)
+    {
+        assert(!resourcesByName_.contains(name) && "FrameGraph::ImportImage: name already registered");
+
+        const auto handle = static_cast<ResourceHandle>(resources_.size());
+        resourcesByName_.emplace(name, handle);
+
+        ResourceEntry e;
+        e.name    = std::move(name);
+        e.kind    = ResourceEntry::Kind::Imported;
+        e.resolve = std::move(resolve);
+        e.rest    = restState;
+        e.state   = restState;
+        resources_.push_back(std::move(e));
+        compiled_ = false;
+        return handle;
+    }
+
+    ResourceHandle FrameGraph::CreateImage(std::string name, const GraphImageDesc &desc)
+    {
+        assert(!resourcesByName_.contains(name) && "FrameGraph::CreateImage: name already registered");
+
+        const auto handle = static_cast<ResourceHandle>(resources_.size());
+        resourcesByName_.emplace(name, handle);
+
+        ResourceEntry e;
+        e.name = std::move(name);
+        e.kind = ResourceEntry::Kind::Owned;
+        e.desc = desc;
+        resources_.push_back(std::move(e));
+        compiled_ = false;
+        return handle;
+    }
+
+    ResourceHandle FrameGraph::FindResource(const std::string_view name) const
+    {
+        // Setup-time lookup only (a handful of calls per pass declaration), so the string copy is fine.
+        if (const auto it = resourcesByName_.find(std::string(name)); it != resourcesByName_.end())
+            return it->second;
+        return kInvalidResource;
+    }
+
+    ResourceHandle FrameGraph::RequireResource(const std::string_view name) const
+    {
+        const auto handle = FindResource(name);
+        if (handle == kInvalidResource)
+            Log::Error("FrameGraph::RequireResource: no resource named '{}'", name);
+        assert(handle != kInvalidResource && "FrameGraph::RequireResource: no resource registered with this name");
+        return handle;
+    }
+
+    RHI::ImageFormat FrameGraph::FormatOf(const ResourceHandle resource) const
+    {
+        const auto &e = resources_[resource];
+        switch (e.kind)
+        {
+            case ResourceEntry::Kind::Owned:
+                return e.desc.format;
+            case ResourceEntry::Kind::Backbuffer:
+                return backbufferFormat_;
+            case ResourceEntry::Kind::Imported:
+                return ResolveInternal(resource).format;
+        }
+        return RHI::ImageFormat::Undefined;
+    }
+
+    GraphImage FrameGraph::ResolveInternal(const ResourceHandle resource) const
+    {
+        const auto &e = resources_[resource];
+        switch (e.kind)
+        {
+            case ResourceEntry::Kind::Imported:
+                return e.resolve ? e.resolve() : GraphImage{};
+
+            case ResourceEntry::Kind::Backbuffer:
+            {
+                GraphImage g;
+                if (!backbufferImage_.image)
+                    return g;
+                g.image     = backbufferImage_.image;
+                g.view      = backbufferImage_.view;
+                g.format    = backbufferFormat_;
+                g.width     = backbufferExtent_.x;
+                g.height    = backbufferExtent_.y;
+                return g;
+            }
+
+            case ResourceEntry::Kind::Owned:
+            {
+                GraphImage g;
+                if (e.physical < 0 || static_cast<size_t>(e.physical) >= physicals_.size())
+                    return g;
+                const PhysicalImage &p = physicals_[e.physical];
+                if (!p.image)
+                    return g;
+                g.image       = p.image;
+                g.view        = p.view;
+                g.format      = p.imageDesc.format;
+                g.width       = p.imageDesc.extent.x;
+                g.height      = p.imageDesc.extent.y;
+                g.depth       = p.imageDesc.extent.z;
+                g.mipLevels   = p.imageDesc.mipLevels;
+                g.arrayLayers = p.imageDesc.arrayLayers;
+                return g;
+            }
+        }
+        return {};
+    }
+
+    GraphImage FrameGraph::Resolve(const ResourceHandle resource, uint64_t *outGeneration) const
+    {
+        assert(resource < resources_.size() && "FrameGraph::Resolve: invalid resource handle");
+        const auto &e     = resources_[resource];
+        const GraphImage g = ResolveInternal(resource);
+
+        // Handles carry a generation, so a recycled slot compares unequal: a changed view means "rewrite descriptors".
+        if (e.lastView != g.view)
+        {
+            e.lastView = g.view;
+            ++e.generation;
+        }
         if (outGeneration)
-            *outGeneration = entry.generation;
-        return tex;
+            *outGeneration = e.generation;
+        return g;
     }
 
-    FrameGraphRenderpassNode &FrameGraph::AddPass(std::string_view name, EngineRenderpass &pass)
+    RHI::RhiImageView FrameGraph::GetSubresourceView(const ResourceHandle resource, const uint32_t baseMip,
+                                                     const uint32_t mipCount, const uint32_t baseLayer,
+                                                     const uint32_t layerCount, const bool asArray) const
     {
-        const auto id = static_cast<uint32_t>(nodes.size());
+        const auto &e      = resources_[resource];
+        const GraphImage g = ResolveInternal(resource);
+        if (!g)
+            return {};
 
-        // Constructed as a named local, then moved in, rather than nodes.emplace_back(...)
-        // directly: FrameGraphRenderpassNode's constructor is private (only FrameGraph is a
-        // friend), and access control for a constructor invoked deep inside
-        // std::deque::emplace_back is checked against libstdc++'s own internals, not against
-        // FrameGraph, so emplace_back can't call it even with the friend declaration. A direct
-        // construction right here, in FrameGraph's own code, is a context the friendship
-        // actually covers; push_back then only needs the public move constructor.
-        FrameGraphRenderpassNode temp(name, id, &pass);
-        nodes.push_back(std::move(temp));
-        return nodes.back();
+        if (!asArray && baseMip == 0 && mipCount >= g.mipLevels && baseLayer == 0 && layerCount >= g.arrayLayers)
+            return g.view;
+        if (e.kind == ResourceEntry::Kind::Backbuffer)
+            return {};
+
+        RHI::Device &dev = RHI::MainDevice();
+
+        std::map<uint64_t, RHI::RhiImageView> *cache = &e.subViews;
+        if (e.kind == ResourceEntry::Kind::Owned)
+            cache = &physicals_[e.physical].subViews;
+        else if (e.subViewImage != g.image)
+        {
+            // Imported image changed since the cache was filled: those views point at a dead image.
+            for (const auto &[key, view]: e.subViews)
+                dev.Destroy(view);
+            e.subViews.clear();
+            e.subViewImage = g.image;
+        }
+
+        const uint64_t key = SubKey(baseMip, mipCount, baseLayer, layerCount, asArray);
+        if (const auto it = cache->find(key); it != cache->end())
+            return it->second;
+
+        RHI::ImageViewDesc vd;
+        vd.image      = g.image;
+        vd.baseMip    = baseMip;
+        vd.mipCount   = mipCount;
+        vd.baseLayer  = baseLayer;
+        vd.layerCount = layerCount;
+        vd.asArray    = asArray;
+        auto view     = dev.CreateImageView(vd);
+        if (!view)
+        {
+            Log::Error("FrameGraph: sub-resource view creation failed for '{}': {}", e.name,
+                       RHI::ToString(view.error()));
+            return {};
+        }
+        cache->emplace(key, *view);
+        return *view;
     }
 
-    void FrameGraph::Read(FrameGraphRenderpassNode &node, ResourceHandle resource, ResourceUsage usage)
+    // ------------------------------------------------------------------------------------------
+    // Per-frame inputs
+    // ------------------------------------------------------------------------------------------
+
+    void FrameGraph::SetViewExtent(const UVec2 &extent)
     {
-        node.AddRead(resource, static_cast<uint32_t>(usage));
+        if (extent.x == 0 || extent.y == 0) // minimised window
+            return;
+        if (extent == viewExtent_)
+            return;
+
+        viewExtent_       = extent;
+        allocationDirty_ = true;
     }
 
-    void FrameGraph::Write(FrameGraphRenderpassNode &node, ResourceHandle resource, ResourceUsage usage)
+    void FrameGraph::SetBackbuffer(const RHI::SwapchainImage &image, const RHI::ImageFormat format,
+                                   const UVec2 &extent)
     {
-        node.AddWrite(resource, static_cast<uint32_t>(usage));
+        backbufferImage_  = image;
+        backbufferFormat_ = format;
+        backbufferExtent_ = extent;
+        // A freshly acquired swapchain image has undefined contents.
+        resources_[backbuffer_].state = ResourceState::Undefined;
     }
 
-    void FrameGraph::Create(FrameGraphRenderpassNode &node, ResourceHandle resource, ResourceUsage usage)
+    // ------------------------------------------------------------------------------------------
+    // Passes
+    // ------------------------------------------------------------------------------------------
+
+    PassHandle FrameGraph::AddPass(const std::string_view name, PassDeclareFn declare)
     {
-        node.AddCreate(resource, static_cast<uint32_t>(usage));
+        const auto id = static_cast<PassHandle>(nodes_.size());
+        nodes_.emplace_back();
+        PassNode &node = nodes_.back();
+        node.name      = std::string(name);
+
+        PassBuilder builder(*this, node);
+        node.execute = declare(builder); // declare phase
+
+        compiled_ = false;
+        return id;
     }
 
-    void FrameGraph::MarkSideEffect(FrameGraphRenderpassNode &node) { node.MarkSideEffect(); }
-
-    void FrameGraph::SetColorTarget(FrameGraphRenderpassNode &node, const uint32_t slot, const ResourceHandle resource)
+    void FrameGraph::RemovePass(const PassHandle pass)
     {
-        if (node.colorTargets.size() <= slot)
-            node.colorTargets.resize(slot + 1, ~0u);
-        node.colorTargets[slot] = resource;
+        if (pass >= nodes_.size())
+            return;
+        nodes_[pass].removed = true;
+        nodes_[pass].execute = nullptr; // drop captures (they may own the pass)
+        compiled_            = false;
     }
 
-    void FrameGraph::SetDepthTarget(FrameGraphRenderpassNode &node, const ResourceHandle resource)
+    void FrameGraph::SetPassEnabled(const PassHandle pass, const bool enabled)
     {
-        node.depthTarget = resource;
+        if (pass >= nodes_.size() || nodes_[pass].enabled == enabled)
+            return;
+        nodes_[pass].enabled = enabled;
+        compiled_            = false;
     }
 
-    void FrameGraph::SetQueue(FrameGraphRenderpassNode &node, const FrameGraphRenderpassNode::QueueKind queue)
+    bool FrameGraph::IsPassEnabled(const PassHandle pass) const
     {
-        node.queue = queue;
+        return pass < nodes_.size() && nodes_[pass].enabled && !nodes_[pass].removed;
     }
+
+    bool FrameGraph::IsPassCulled(const PassHandle pass) const { return pass >= nodes_.size() || nodes_[pass].culled; }
+
+    size_t FrameGraph::GetPassCount() const
+    {
+        return static_cast<size_t>(std::ranges::count_if(nodes_, [](const PassNode &n) { return !n.removed; }));
+    }
+
+    // ------------------------------------------------------------------------------------------
+    // Compile: dependencies, culling, ordering, hazards
+    // ------------------------------------------------------------------------------------------
 
     std::vector<std::vector<uint32_t>> FrameGraph::BuildDependencyEdges() const
     {
-        std::vector<std::vector<uint32_t>> dependsOn(nodes.size());
+        std::vector<std::vector<uint32_t>> dependsOn(nodes_.size());
         std::unordered_map<ResourceHandle, uint32_t> lastWriter;
 
-        for (uint32_t i = 0; i < nodes.size(); ++i)
+        for (uint32_t i = 0; i < nodes_.size(); ++i)
         {
-            const auto &node = nodes[i];
+            const PassNode &node = nodes_[i];
+            if (node.removed || !node.enabled)
+                continue;
 
-            // A Write depends on whatever produced the resource before it, same as a Read does:
-            // most passes in this engine accumulate onto a render target via blend state (GBuffer
-            // -> DeferredLight -> Atmosphere composite all draw onto "hdr" without ever sampling
-            // it as a texture), which is exactly as real a data dependency on the prior pass as an
-            // explicit shader read would be. Only Create is exempt. It explicitly means "I don't
-            // care what was here", so it doesn't chain onto a prior producer.
-            for (const auto &r: node.each(FrameGraphRenderpassNode::Read{}))
+            // A Write depends on whatever produced the resource before it, same as a Read: passes here accumulate
+            // onto render targets through blending (GBuffer -> DeferredLight -> Atmosphere all draw onto "hdr"
+            // without ever sampling it), which is as real a data dependency as a shader read. Only Create is exempt:
+            // it means "I don't care what was here".
+            for (const auto &r: node.reads)
                 if (const auto it = lastWriter.find(r.id); it != lastWriter.end())
                     dependsOn[i].push_back(it->second);
-            for (const auto &w: node.each(FrameGraphRenderpassNode::Write{}))
+            for (const auto &w: node.writes)
                 if (const auto it = lastWriter.find(w.id); it != lastWriter.end())
                     dependsOn[i].push_back(it->second);
 
-            for (const auto &c: node.each(FrameGraphRenderpassNode::Create{}))
+            for (const auto &c: node.creates)
                 lastWriter[c.id] = i;
-            for (const auto &w: node.each(FrameGraphRenderpassNode::Write{}))
+            for (const auto &w: node.writes)
                 lastWriter[w.id] = i;
         }
-
         return dependsOn;
     }
 
     void FrameGraph::Cull(const std::vector<std::vector<uint32_t>> &dependsOn)
     {
-        const auto n = static_cast<uint32_t>(nodes.size());
+        const auto n = static_cast<uint32_t>(nodes_.size());
+
+        // Roots: anything with an effect outside the frame's transient data.
+        const auto isRoot = [&](const PassNode &node)
+        {
+            if (node.sideEffect)
+                return true;
+            const auto externallyVisible = [&](const std::vector<Access> &list)
+            {
+                return std::ranges::any_of(list,
+                                           [&](const Access &a)
+                                           {
+                                               const auto &e = resources_[a.id];
+                                               return e.kind != ResourceEntry::Kind::Owned || e.desc.persistent;
+                                           });
+            };
+            return externallyVisible(node.creates) || externallyVisible(node.writes);
+        };
 
         std::vector<bool> necessary(n, false);
         std::vector<uint32_t> stack;
-
         for (uint32_t i = 0; i < n; ++i)
         {
-            nodes[i].refCount = 0;
-            if (nodes[i].HasSideEffect())
+            nodes_[i].refCount = 0;
+            if (nodes_[i].removed || !nodes_[i].enabled)
+                continue;
+            if (isRoot(nodes_[i]))
             {
                 necessary[i] = true;
                 stack.push_back(i);
             }
         }
 
-        // Backward reachability from every side-effect node: anything a necessary node
-        // transitively depends on is necessary too. refCount is bumped on every traversed edge
-        // (not just the first time a dependency is discovered) so it ends up as an accurate
-        // "how many surviving passes actually read this pass's output" diagnostic count,
-        // matching what FrameGraphNode::RefCount()/CanExecute() expect.
         while (!stack.empty())
         {
             const uint32_t i = stack.back();
             stack.pop_back();
-
             for (const uint32_t dep: dependsOn[i])
             {
                 if (!necessary[dep])
@@ -188,32 +461,24 @@ namespace SF::Engine
                     necessary[dep] = true;
                     stack.push_back(dep);
                 }
-                nodes[dep].refCount++;
+                nodes_[dep].refCount++;
             }
         }
 
         for (uint32_t i = 0; i < n; ++i)
-        {
-            nodes[i].SetCulled(!necessary[i]);
-            nodes[i].GetPass()->SetEnabled(necessary[i]);
-        }
+            nodes_[i].culled = !necessary[i];
     }
 
     void FrameGraph::TopoSort(const std::vector<std::vector<uint32_t>> &dependsOn)
     {
-        const auto n = static_cast<uint32_t>(nodes.size());
+        const auto n = static_cast<uint32_t>(nodes_.size());
 
         std::vector<uint32_t> indegree(n, 0);
         std::vector<std::vector<uint32_t>> dependents(n);
-
         for (uint32_t i = 0; i < n; ++i)
         {
-            if (nodes[i].IsCulled())
+            if (nodes_[i].culled)
                 continue;
-
-            // Every dependency of a surviving node is itself necessarily surviving -- Cull()
-            // marks a node's entire transitive dependency closure as necessary, so this can't
-            // point at a culled node.
             for (const uint32_t d: dependsOn[i])
             {
                 dependents[d].push_back(i);
@@ -221,919 +486,661 @@ namespace SF::Engine
             }
         }
 
-        // Kahn's algorithm, with the "ready" set ordered by declaration index so that, among
-        // several passes that could legally run next, the one declared earliest wins -- keeps
-        // the compiled order stable and predictable rather than depending on hash/insertion
-        // iteration order.
+        // Kahn's algorithm; among ready passes the earliest-declared wins, so the order is stable.
         std::set<uint32_t> ready;
         for (uint32_t i = 0; i < n; ++i)
-            if (!nodes[i].IsCulled() && indegree[i] == 0)
+            if (!nodes_[i].culled && indegree[i] == 0)
                 ready.insert(i);
 
-        order.clear();
-        order.reserve(n);
-
+        order_.clear();
+        order_.reserve(n);
         while (!ready.empty())
         {
             const uint32_t i = *ready.begin();
             ready.erase(ready.begin());
-            order.push_back(i);
-
-            for (const uint32_t dependent: dependents[i])
-                if (--indegree[dependent] == 0)
-                    ready.insert(dependent);
+            order_.push_back(i);
+            for (const uint32_t d: dependents[i])
+                if (--indegree[d] == 0)
+                    ready.insert(d);
         }
 
-        const auto survivingCount =
-                static_cast<size_t>(std::ranges::count_if(nodes, [](const auto &node) { return !node.IsCulled(); }));
-
-        if (order.size() != survivingCount)
-            Log::Error("FrameGraph::Compile: cycle detected among surviving passes ({} of {} passes could be "
-                       "ordered) -- two passes are declared as reading resources the other one writes. Execution "
-                       "order was left partial; the un-orderable passes were NOT disabled, so they'll still run, "
-                       "just in whatever order EngineRenderpassManager's stage/order tiebreak picks.",
-                       order.size(), survivingCount);
-
-        for (uint32_t rank = 0; rank < order.size(); ++rank)
-            nodes[order[rank]].GetPass()->SetOrder(static_cast<int>(rank));
+        const auto surviving =
+                static_cast<size_t>(std::ranges::count_if(nodes_, [](const PassNode &p) { return !p.culled; }));
+        if (order_.size() != surviving)
+            Log::Error("FrameGraph::Compile: cycle among surviving passes ({} of {} could be ordered). The "
+                       "un-orderable passes will not run this frame.",
+                       order_.size(), surviving);
     }
 
     void FrameGraph::DetectHazards() const
     {
-        // Only a Create is ever flagged as a potential stomp: a Write is a read-modify-write (it
-        // depends on and consumes whatever came before, per BuildDependencyEdges above), so a
-        // Create->Write->Write chain is completely normal accumulation and never a hazard. What's
-        // NOT normal is a Create landing on a resource that something already Wrote (or Created)
-        // this frame without that earlier output ever being consumed -- that's a silent stomp,
-        // and it's exactly the atmosphere/hdr bug shape: a compute PreRender() Write into "hdr",
-        // then the renderpass's implicit clear (a Create, from the graph's point of view) wiping
-        // it before anything read it.
+        // A Create landing on a resource something already wrote without anything consuming it in between is a
+        // silent stomp (the old atmosphere/hdr "compute wrote it, the next pass cleared it" bug shape). Walks raw
+        // declaration order, not the culled order, so it also fires for passes the cull is about to drop.
         struct LastProducer
         {
             uint32_t nodeIdx;
             bool consumedSince;
         };
-
         std::unordered_map<ResourceHandle, LastProducer> last;
 
-        // Deliberately walks raw declaration order (0..nodes.size()), NOT the post-cull `order`
-        // list -- this has to run and warn regardless of whether Cull() would also end up
-        // disabling the offending pass. A write that's immediately clobbered with nothing
-        // consuming it is exactly the kind of thing Cull() correctly (and silently) turns off,
-        // which is the right call for saving the wasted GPU work, but means the warning would
-        // never fire if this only looked at survivors -- and "why did my pass stop running" is a
-        // much worse debugging experience than a warning explaining the mis-wiring up front.
-        for (uint32_t idx = 0; idx < nodes.size(); ++idx)
+        for (uint32_t idx = 0; idx < nodes_.size(); ++idx)
         {
-            const auto &node = nodes[idx];
+            const PassNode &node = nodes_[idx];
+            if (node.removed || !node.enabled)
+                continue;
 
-            for (const auto &r: node.each(FrameGraphRenderpassNode::Read{}))
+            for (const auto &r: node.reads)
                 if (const auto it = last.find(r.id); it != last.end())
                     it->second.consumedSince = true;
-            for (const auto &w: node.each(FrameGraphRenderpassNode::Write{}))
+            for (const auto &w: node.writes)
                 if (const auto it = last.find(w.id); it != last.end())
                     it->second.consumedSince = true;
 
-            for (const auto &c: node.each(FrameGraphRenderpassNode::Create{}))
+            for (const auto &c: node.creates)
             {
                 if (const auto it = last.find(c.id); it != last.end() && !it->second.consumedSince)
-                {
-                    Log::Warning("FrameGraph: '{}' (re)creates resource '{}', discarding whatever '{}' left there -- "
-                                 "nothing ever read or wrote (i.e. consumed) '{}'s output first, so that work is "
-                                 "wasted at best. This is exactly the atmosphere/hdr clear-after-compute bug shape: a "
-                                 "renderpass clearing an attachment a compute pass just wrote into, with nothing "
-                                 "consuming the compute output first.",
-                                 nodes[idx].Name(), resources[c.id].name, nodes[it->second.nodeIdx].Name(),
-                                 nodes[it->second.nodeIdx].Name());
-                }
+                    Log::Warning("FrameGraph: '{}' re-creates '{}', discarding what '{}' left there; nothing read or "
+                                 "wrote it in between, so that work is wasted.",
+                                 node.name, resources_[c.id].name, nodes_[it->second.nodeIdx].name);
                 last[c.id] = {idx, false};
             }
-
-            for (const auto &w: node.each(FrameGraphRenderpassNode::Write{}))
+            for (const auto &w: node.writes)
                 if (!last.contains(w.id))
                     last[w.id] = {idx, false};
         }
     }
 
-    void FrameGraph::BuildBarrierPlan()
+    // ------------------------------------------------------------------------------------------
+    // Compile: resource lifetimes, pooling, barrier plan
+    // ------------------------------------------------------------------------------------------
+
+    namespace
     {
-        // Two passes over `order`, both updating resources[].state via the exact same
-        // transitions, because every transition sets state unconditionally to
-        // GetVulkanState(usage) regardless of what it was before, the state a resource ends
-        // this frame in is a fixed point independent of where the pass started. Pass 1 finds
-        // that fixed point (the true "end of last frame" state, since this same plan repeats
-        // every frame); pass 2 replays the identical sequence starting from it and records the
-        // real barrier list, so the very first access of a persistent resource each frame gets
-        // a correct srcStage/srcAccess instead of an assumed-UNDEFINED one. See the frame graph
-        // hookup notes for the worked example (this is what makes cross-frame WAR hazards on
-        // reused resources like atmoColorRT_-style ping-pong targets come out correct).
-        for (int pass = 0; pass < 2; ++pass)
+        /// A pass may declare several usages of one resource (Write colour + an attachment declaration, a depth
+        /// attachment that is also sampled...). PlanBarriers() reduces them to one per resource: the graph
+        /// transitions a resource once per pass, to one state. A write wins (reading what you render to is a
+        /// feedback loop, warned about); among reads a read-only depth attachment wins because its state is also
+        /// valid for sampling.
+        struct Declared
         {
-            const bool recording = (pass == 1);
-            if (recording)
-                pendingBarriers.clear();
+            ResourceHandle id;
+            ResourceUsage usage;
+        };
+    } // namespace
 
-            for (const uint32_t idx: order)
+    void FrameGraph::PlanResources()
+    {
+        for (auto &e: resources_)
+        {
+            e.firstUse = e.lastUse = -1;
+            e.usage                = RHI::ImageUsageFlags::None;
+            e.touched              = false;
+            e.physical             = -1;
+        }
+
+        for (size_t pos = 0; pos < order_.size(); ++pos)
+        {
+            const PassNode &node = nodes_[order_[pos]];
+            const auto visit     = [&](const std::vector<Access> &list)
             {
-                const auto &node          = nodes[idx];
-                const uint32_t stageIndex = node.GetPass()->GetStage().first;
-
-                const auto transition = [&](ResourceHandle id, ResourceUsage usage)
+                for (const auto &a: list)
                 {
-                    auto &res = resources[id];
-                    // Transients are synchronised by BuildTransientPlan() (image barriers with layouts).
-                    if (res.transient)
-                        return;
-                    const auto target = GetVulkanState(usage);
+                    auto &e   = resources_[a.id];
+                    e.touched = true;
+                    e.usage |= UsageFlagsFor(a.usage);
+                    if (e.firstUse < 0)
+                        e.firstUse = static_cast<int32_t>(pos);
+                    e.lastUse = static_cast<int32_t>(pos);
+                }
+            };
+            visit(node.creates);
+            visit(node.reads);
+            visit(node.writes);
+        }
 
-                    if (res.state == target)
-                        return;
+        // ---- pool owned images. Sorted by first use; a physical image is reusable once its previous occupant's
+        //      last use is strictly before the new first use. Persistent images are never shared.
+        std::vector<PhysicalImage> previous = std::move(physicals_);
+        physicals_.clear();
 
-                    if (recording)
-                        pendingBarriers.push_back(PendingBarrier{stageIndex, res.state.last_stage,
-                                                                 res.state.last_access, target.last_stage,
-                                                                 target.last_access});
+        std::vector<ResourceHandle> owned;
+        for (ResourceHandle h = 0; h < resources_.size(); ++h)
+            if (resources_[h].kind == ResourceEntry::Kind::Owned && resources_[h].touched)
+                owned.push_back(h);
+        std::ranges::stable_sort(owned, [&](const ResourceHandle a, const ResourceHandle b)
+                                 { return resources_[a].firstUse < resources_[b].firstUse; });
 
-                    res.state = target;
-                };
+        for (const ResourceHandle h: owned)
+        {
+            auto &e = resources_[h];
 
-                for (const auto &[id, flags]: node.each(FrameGraphRenderpassNode::Read{}))
-                    transition(id, static_cast<ResourceUsage>(flags));
-                for (const auto &[id, flags]: node.each(FrameGraphRenderpassNode::Create{}))
-                    transition(id, static_cast<ResourceUsage>(flags));
-                for (const auto &[id, flags]: node.each(FrameGraphRenderpassNode::Write{}))
-                    transition(id, static_cast<ResourceUsage>(flags));
+            int32_t target = -1;
+            if (!e.desc.persistent)
+            {
+                for (size_t i = 0; i < physicals_.size(); ++i)
+                {
+                    const PhysicalImage &p = physicals_[i];
+                    if (!p.persistent && p.key == e.desc && p.lastUse < e.firstUse)
+                    {
+                        target = static_cast<int32_t>(i);
+                        break;
+                    }
+                }
             }
+
+            if (target < 0)
+            {
+                PhysicalImage p;
+                p.key        = e.desc;
+                p.persistent = e.desc.persistent;
+                p.owner      = e.desc.persistent ? h : kInvalidResource;
+                p.debugName  = e.name;
+                physicals_.push_back(std::move(p));
+                target = static_cast<int32_t>(physicals_.size()) - 1;
+            }
+
+            PhysicalImage &p = physicals_[target];
+            p.usage |= e.usage;
+            p.lastUse = e.lastUse;
+            e.physical = target;
+        }
+
+        // ---- keep existing allocations whose description, usage and identity are unchanged (adding an unrelated
+        //      pass at runtime shouldn't reallocate every transient)
+        std::vector<bool> claimed(previous.size(), false);
+        for (auto &p: physicals_)
+        {
+            for (size_t i = 0; i < previous.size(); ++i)
+            {
+                PhysicalImage &old = previous[i];
+                if (claimed[i] || !old.image || old.persistent != p.persistent || !(old.key == p.key) ||
+                    old.owner != p.owner || old.usage != p.usage)
+                    continue;
+
+                p.image         = old.image;
+                p.view          = old.view;
+                p.imageDesc     = old.imageDesc;
+                p.allocatedFor  = old.allocatedFor;
+                p.generation    = old.generation;
+                p.state         = old.state;
+                p.subViews      = std::move(old.subViews);
+                old.image       = {};
+                old.view        = {};
+                old.subViews.clear();
+                claimed[i] = true;
+                break;
+            }
+        }
+        for (auto &old: previous)
+            FreePhysical(old); // anything not adopted (no-op for adopted/empty ones)
+
+        allocationDirty_ = true;
+    }
+
+    void FrameGraph::PlanBarriers()
+    {
+        struct Sim
+        {
+            ResourceState state = ResourceState::Undefined;
+            bool lastWrite      = false;
+            bool seen           = false;
+        };
+        std::unordered_map<uint32_t, Sim> sim;
+
+        for (auto &n: nodes_)
+        {
+            n.imageBarriers.clear();
+            n.memoryBarriers.clear();
+        }
+
+        for (const uint32_t idx: order_)
+        {
+            PassNode &node = nodes_[idx];
+
+            // ---- one merged usage per resource
+            std::vector<Declared> merged;
+            const auto add = [&](const std::vector<Access> &list)
+            {
+                for (const auto &a: list)
+                {
+                    if (a.usage == ResourceUsage::None)
+                        continue;
+                    auto it = std::ranges::find(merged, a.id, &Declared::id);
+                    if (it == merged.end())
+                    {
+                        merged.push_back({a.id, a.usage});
+                        continue;
+                    }
+
+                    const bool curWrite = IsWriteUsage(it->usage), newWrite = IsWriteUsage(a.usage);
+                    if (curWrite && !newWrite && StateFor(it->usage) != StateFor(a.usage))
+                    {
+                        Log::Warning("FrameGraph: pass '{}' both writes and reads '{}' (feedback loop); the read "
+                                     "state is ignored",
+                                     node.name, resources_[a.id].name);
+                    } else if (!curWrite && newWrite)
+                    {
+                        Log::Warning("FrameGraph: pass '{}' both reads and writes '{}' (feedback loop); the read "
+                                     "state is ignored",
+                                     node.name, resources_[a.id].name);
+                        it->usage = a.usage;
+                    } else if (!curWrite && !newWrite && a.usage == ResourceUsage::DepthStencilRead)
+                    {
+                        it->usage = a.usage; // read-only depth is also valid for sampling
+                    }
+                }
+            };
+            add(node.creates);
+            add(node.writes);
+            add(node.reads);
+
+            std::vector<ResourceState> memoryStates;
+
+            for (const auto &d: merged)
+            {
+                const auto &entry = resources_[d.id];
+                if (entry.kind == ResourceEntry::Kind::Owned && entry.physical < 0)
+                    continue;
+
+                const uint32_t slot   = SlotOf(d.id);
+                const ResourceState s = StateFor(d.usage);
+                const bool isWrite    = IsWriteUsage(d.usage);
+                Sim &st               = sim[slot];
+
+                if (!st.seen)
+                {
+                    const bool backbufferResource = entry.kind == ResourceEntry::Kind::Backbuffer;
+                    node.imageBarriers.push_back({d.id, slot, !backbufferResource,
+                                                  ResourceState::Undefined, s});
+                    st.seen = true;
+                } else if (st.state != s)
+                {
+                    node.imageBarriers.push_back({d.id, slot, false, st.state, s});
+                } else if (st.lastWrite || isWrite)
+                {
+                    if (std::ranges::find(memoryStates, s) == memoryStates.end())
+                        memoryStates.push_back(s);
+                }
+
+                st.state     = s;
+                st.lastWrite = isWrite;
+            }
+
+            for (const ResourceState s: memoryStates)
+                node.memoryBarriers.push_back({s, s});
+        }
+
+        // End-of-frame state per slot (runtime tracking continues from here next frame).
+        for (auto &p: physicals_)
+            p.planFinal = ResourceState::Undefined;
+        for (auto &e: resources_)
+            e.planFinal = ResourceState::Undefined;
+        for (const auto &[slot, st]: sim)
+        {
+            if (slot & kExternalSlotBase)
+                resources_[slot & ~kExternalSlotBase].planFinal = st.state;
+            else
+                physicals_[slot].planFinal = st.state;
         }
     }
 
     void FrameGraph::Compile()
     {
+        for (auto &n: nodes_)
+            n.culled = true; // Cull() clears it for survivors; removed/disabled passes stay culled
+
         const auto dependsOn = BuildDependencyEdges();
         DetectHazards();
         Cull(dependsOn);
         TopoSort(dependsOn);
-        BuildBarrierPlan();
-        BuildTransientPlan();
-        AllocateTransients();
-        BuildAsyncPlan();
+        PlanResources();
+        PlanBarriers();
 
-        // Declared render targets must match what the pass's stage/subpass will actually bind: the
-        // pass's pipelines are built from one of the two, and a mismatch is a validation error at draw.
-        for (const uint32_t idx: order)
-        {
-            const auto &node = nodes[idx];
-            if (node.ColorTargets().empty() && !node.DepthTarget())
-                continue;
-
-            const auto stage = node.GetPass()->GetStage();
-            const auto *rs   = RenderSystem::Get()->GetRenderStage(stage.first);
-            if (!rs || stage.second >= rs->GetSubpasses().size())
-                continue;
-
-            const auto formats = rs->GetSubpassFormats(stage.second);
-            bool match         = formats.color.size() == node.ColorTargets().size();
-            for (size_t i = 0; match && i < formats.color.size(); ++i)
-                match = node.ColorTargets()[i] != ~0u && FormatOf(node.ColorTargets()[i]) == formats.color[i];
-            if (match && node.DepthTarget())
-                match = FormatOf(*node.DepthTarget()) == formats.depth;
-
-            if (!match)
-                Log::Warning("FrameGraph: pass '{}' declares render targets that don't match the formats of its "
-                             "stage ({}, {}). Pipelines built from the declaration will fail validation if the "
-                             "pass still renders into that stage.",
-                             node.Name(), stage.first, stage.second);
-        }
-
-        compiled = true;
-    }
-
-    void FrameGraph::EmitPendingBarriers(uint32_t renderStageIndex, const CommandBuffer &commandBuffer) const
-    {
-        VkPipelineStageFlags2 srcStage = 0, dstStage = 0;
-        VkAccessFlags2 srcAccess = 0, dstAccess = 0;
-        bool any = false;
-        for (const auto &pending: pendingBarriers)
-        {
-            if (pending.renderStageIndex != renderStageIndex)
-                continue;
-            srcStage |= pending.srcStage;
-            srcAccess |= pending.srcAccess;
-            dstStage |= pending.dstStage;
-            dstAccess |= pending.dstAccess;
-            any = true;
-        }
-
-        if (!any)
-            return;
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
-        VkMemoryBarrier2 barrier{VK_STRUCTURE_TYPE_MEMORY_BARRIER_2};
-        barrier.pNext         = nullptr;
-        barrier.srcStageMask  = srcStage;
-        barrier.srcAccessMask = srcAccess;
-        barrier.dstStageMask  = dstStage;
-        barrier.dstAccessMask = dstAccess;
-
-        VkDependencyInfo dependencyInfo{VK_STRUCTURE_TYPE_DEPENDENCY_INFO};
-        dependencyInfo.pNext              = nullptr;
-        dependencyInfo.memoryBarrierCount = 1;
-        dependencyInfo.pMemoryBarriers    = &barrier;
-#pragma GCC diagnostic pop
-
-        vkCmdPipelineBarrier2(commandBuffer, &dependencyInfo);
+        compiled_ = true;
+        Log::Info("FrameGraph: compiled {} of {} passes", order_.size(), GetPassCount());
     }
 
     // ------------------------------------------------------------------------------------------
-    // Transient resources
+    // Allocation
     // ------------------------------------------------------------------------------------------
 
-    namespace
+    uint32_t FrameGraph::SlotOf(const ResourceHandle resource) const
     {
-        VkImageUsageFlags UsageFlagsFor(const ResourceUsage usage)
+        const auto &e = resources_[resource];
+        if (e.kind == ResourceEntry::Kind::Owned)
+            return static_cast<uint32_t>(e.physical);
+        return kExternalSlotBase | resource;
+    }
+
+    RHI::ResourceState &FrameGraph::RuntimeState(const ResourceHandle resource)
+    {
+        auto &e = resources_[resource];
+        if (e.kind == ResourceEntry::Kind::Owned && e.physical >= 0)
+            return physicals_[e.physical].state;
+        return e.state;
+    }
+
+    void FrameGraph::FreePhysical(PhysicalImage &p)
+    {
+        if (RHI::HasMainDevice())
         {
-            switch (usage)
+            RHI::Device &dev = RHI::MainDevice();
+            for (const auto &[key, view]: p.subViews)
+                dev.Destroy(view);
+            if (p.view)
+                dev.Destroy(p.view);
+            if (p.image)
+                dev.Destroy(p.image); // deferred by the device: frames in flight stay valid
+        }
+        p.subViews.clear();
+        p.view  = {};
+        p.image = {};
+    }
+
+    void FrameGraph::AllocatePhysicalImages()
+    {
+        RHI::Device &dev = RHI::MainDevice();
+
+        for (auto &p: physicals_)
+        {
+            UVec2 size = p.key.size;
+            if (p.key.viewRelative)
             {
-                case ResourceUsage::SampledTexture:
-                    return VK_IMAGE_USAGE_SAMPLED_BIT;
-                case ResourceUsage::StorageRead:
-                case ResourceUsage::StorageWrite:
-                    return VK_IMAGE_USAGE_STORAGE_BIT;
-                default:
-                    return 0;
-            }
-        }
-
-        bool IsWriteAccess(const VkAccessFlags2 access)
-        {
-            return (access &
-                    (VK_ACCESS_2_SHADER_WRITE_BIT | VK_ACCESS_2_SHADER_STORAGE_WRITE_BIT |
-                     VK_ACCESS_2_COLOR_ATTACHMENT_WRITE_BIT | VK_ACCESS_2_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT)) != 0;
-        }
-    } // namespace
-
-    ResourceHandle FrameGraph::CreateTransientTexture(std::string name, const TransientTextureDesc &desc)
-    {
-        const auto handle = ImportResource(std::move(name), [this, h = static_cast<ResourceHandle>(resources.size())]
-                                           { return ResolveTransient(h); });
-        resources[handle].transient = TransientInfo{.desc = desc};
-        return handle;
-    }
-
-    Texture FrameGraph::ResolveTransient(const ResourceHandle resource) const
-    {
-        const auto &info = resources[resource].transient;
-        if (!info || info->allocIndex < 0 || static_cast<size_t>(info->allocIndex) >= transientTextures.size())
-            return {};
-        return transientTextures[info->allocIndex];
-    }
-
-    VkImageLayout FrameGraph::GetPlannedLayout(const ResourceHandle resource, const uint32_t renderStage) const
-    {
-        const auto it = plannedLayouts.find({resource, renderStage});
-        return it == plannedLayouts.end() ? VK_IMAGE_LAYOUT_UNDEFINED : it->second;
-    }
-
-    void FrameGraph::SetViewExtent(const UVec2 &extent)
-    {
-        if (extent.x == 0 || extent.y == 0) // minimised window
-            return;
-        if (extent.x == viewExtent.x && extent.y == viewExtent.y)
-            return;
-
-        viewExtent = extent;
-        if (compiled)
-            AllocateTransients();
-    }
-
-    void FrameGraph::BuildTransientPlan()
-    {
-        stageEntryBarriers.clear();
-        passBarriers.clear();
-        plannedLayouts.clear();
-
-        for (auto &r: resources)
-        {
-            if (!r.transient)
-                continue;
-            r.transient->usage     = 0;
-            r.transient->firstSlot = ~0u;
-            r.transient->lastSlot  = 0;
-            r.transient->used      = false;
-        }
-
-        // Per (transient, render stage): which layout/stages/accesses the stage's passes need.
-        struct StageUse
-        {
-            bool general                   = false;
-            bool sampled                   = false;
-            VkPipelineStageFlags2 dstStage = 0;
-            VkAccessFlags2 dstAccess       = 0;
-        };
-        std::map<std::pair<ResourceHandle, uint32_t>, StageUse> stageUse;
-
-        // Calls fn(id, usage) for every access of `node` that targets a (valid) transient.
-        const auto forEachTransientAccess = [&](const FrameGraphRenderpassNode &node, auto &&fn)
-        {
-            const auto visit = [&](const auto &list)
-            {
-                for (const auto &[id, flags]: list)
-                {
-                    if (!resources[id].transient)
-                        continue;
-                    const auto usage = static_cast<ResourceUsage>(flags);
-                    if (usage == ResourceUsage::ColorAttachment || usage == ResourceUsage::DepthStencilAttachment)
-                    {
-                        Log::Error("FrameGraph: pass '{}' uses transient '{}' as an attachment. Transients can only "
-                                   "be sampled/storage; attachments belong to RhiRenderStage. Access ignored.",
-                                   node.Name(), resources[id].name);
-                        continue;
-                    }
-                    if (usage == ResourceUsage::None)
-                        continue;
-                    fn(id, usage);
-                }
-            };
-            visit(node.each(FrameGraphRenderpassNode::Read{}));
-            visit(node.each(FrameGraphRenderpassNode::Create{}));
-            visit(node.each(FrameGraphRenderpassNode::Write{}));
-        };
-
-        // 1. Usage flags, lifetimes, per-stage needs (surviving passes only: culled passes never run).
-        for (const uint32_t idx: order)
-        {
-            const auto &node     = nodes[idx];
-            const uint32_t stage = node.GetPass()->GetStage().first;
-
-            forEachTransientAccess(node,
-                                   [&](const ResourceHandle id, const ResourceUsage usage)
-                                   {
-                                       auto &info = *resources[id].transient;
-                                       info.usage |= UsageFlagsFor(usage);
-                                       info.firstSlot = std::min(info.firstSlot, stage);
-                                       info.lastSlot  = std::max(info.lastSlot, stage);
-                                       info.used      = true;
-
-                                       const auto state = GetVulkanState(usage);
-                                       auto &su         = stageUse[{id, stage}];
-                                       su.general |= (usage == ResourceUsage::StorageRead ||
-                                                      usage == ResourceUsage::StorageWrite);
-                                       su.sampled |= (usage == ResourceUsage::SampledTexture);
-                                       su.dstStage |= state.last_stage;
-                                       su.dstAccess |= state.last_access;
-                                   });
-        }
-
-        // 2. One layout per (transient, stage); a transition into it at the start of the stage.
-        {
-            ResourceHandle currentId = ~0u;
-            VkImageLayout prev       = VK_IMAGE_LAYOUT_UNDEFINED;
-            for (const auto &[key, su]: stageUse) // ordered by (resource, stage)
-            {
-                const auto [id, stage] = key;
-                if (id != currentId)
-                {
-                    currentId = id;
-                    prev      = VK_IMAGE_LAYOUT_UNDEFINED; // first use this frame: contents are dead
-                }
-
-                const VkImageLayout layout =
-                        su.general ? VK_IMAGE_LAYOUT_GENERAL : VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-
-                if (su.general && su.sampled)
-                    Log::Warning("FrameGraph: transient '{}' is used both as storage and sampled in render stage {}. "
-                                 "Its planned layout there is GENERAL, so sampled descriptors for it in that stage "
-                                 "must use VK_IMAGE_LAYOUT_GENERAL (see FrameGraph::GetPlannedLayout).",
-                                 resources[id].name, stage);
-
-                plannedLayouts[key] = layout;
-                stageEntryBarriers.push_back({stage, id, prev, layout, su.dstStage, su.dstAccess});
-                prev = layout;
-            }
-        }
-
-        // 3. Barriers between passes inside one stage (same layout, so memory dependencies only).
-        struct Pending
-        {
-            VkPipelineStageFlags2 stage = 0;
-            VkAccessFlags2 access       = 0;
-            bool write                  = false;
-        };
-        std::map<std::pair<ResourceHandle, uint32_t>, Pending> pending;
-
-        for (const uint32_t idx: order)
-        {
-            const auto &node     = nodes[idx];
-            const uint32_t stage = node.GetPass()->GetStage().first;
-
-            PassMemoryBarrier acc;
-            bool any = false;
-
-            forEachTransientAccess(node,
-                                   [&](const ResourceHandle id, const ResourceUsage usage)
-                                   {
-                                       const auto state   = GetVulkanState(usage);
-                                       const bool isWrite = IsWriteAccess(state.last_access);
-                                       auto &p            = pending[{id, stage}];
-
-                                       // RAW / WAW if something earlier wrote; WAR if this writes after earlier reads.
-                                       if (p.write || (isWrite && p.stage != 0))
-                                       {
-                                           acc.srcStage |= p.stage;
-                                           acc.srcAccess |= p.access;
-                                           acc.dstStage |= state.last_stage;
-                                           acc.dstAccess |= state.last_access;
-                                           any = true;
-                                           p   = {};
-                                       }
-                                       p.stage |= state.last_stage;
-                                       p.access |= state.last_access;
-                                       p.write |= isWrite;
-                                   });
-
-            if (any)
-                passBarriers[node.GetPass()] = acc;
-        }
-    }
-
-    void FrameGraph::AllocateTransients()
-    {
-        std::vector<TransientImageRequest> requests;
-        std::vector<TransientKey> keys;
-        std::vector<ResourceHandle> handles;
-
-        for (ResourceHandle h = 0; h < resources.size(); ++h)
-        {
-            const auto &t = resources[h].transient;
-            if (!t || !t->used)
-                continue;
-
-            uint32_t w = t->desc.size.x, hgt = t->desc.size.y;
-            if (t->desc.viewRelative)
-            {
-                if (viewExtent.x == 0 || viewExtent.y == 0)
+                if (viewExtent_.x == 0 || viewExtent_.y == 0)
                     continue; // size unknown until SetViewExtent(); retried then
-                w   = std::max(1u, static_cast<uint32_t>(static_cast<float>(viewExtent.x) * t->desc.scale));
-                hgt = std::max(1u, static_cast<uint32_t>(static_cast<float>(viewExtent.y) * t->desc.scale));
+                size.x = std::max(1u, static_cast<uint32_t>(static_cast<float>(viewExtent_.x) * p.key.scale));
+                size.y = std::max(1u, static_cast<uint32_t>(static_cast<float>(viewExtent_.y) * p.key.scale));
             }
 
-            const VkImageUsageFlags usage = t->usage | t->desc.extraUsage;
+            RHI::ImageUsageFlags usage = p.usage | p.key.extraUsage;
+            if (usage == RHI::ImageUsageFlags::None)
+                usage = RHI::ImageUsageFlags::Sampled;
+            if (p.key.clearOnAllocate)
+                usage |= RHI::ImageUsageFlags::ColorAttachment; // the zero-fill is a render-pass clear
 
-            TransientImageRequest r;
-            r.format      = t->desc.format;
-            r.extent      = {w, hgt, std::max(1u, t->desc.depth)};
-            r.mipLevels   = t->desc.mipLevels;
-            r.arrayLayers = t->desc.arrayLayers;
-            r.usage       = usage;
-            r.type        = t->desc.depth > 1 ? VK_IMAGE_TYPE_3D : VK_IMAGE_TYPE_2D;
-            r.firstSlot   = t->firstSlot;
-            r.lastSlot    = t->lastSlot;
-            r.debugName   = resources[h].name;
-
-            requests.push_back(r);
-            handles.push_back(h);
-            keys.push_back(
-                    {h, r.format, w, hgt, r.extent.depth, r.mipLevels, r.arrayLayers, usage, r.firstSlot, r.lastSlot});
-        }
-
-        // Nothing changed (Compile() re-run, SetViewExtent() to the same size): keep the images.
-        if (transientAlloc && keys == transientKeys)
-            return;
-
-        if (!transientAlloc)
-            transientAlloc = std::make_unique<TransientAllocator>();
-
-        // Old images may still be referenced by in-flight frames. Rare (resize / pass-set change).
-        vkDeviceWaitIdle(*RenderSystem::Get()->GetLogicalDevice());
-
-        transientAlloc->Allocate(requests);
-        transientKeys = keys;
-
-        transientTextures.assign(requests.size(), Texture{});
-        for (auto &r: resources)
-            if (r.transient)
-                r.transient->allocIndex = -1;
-
-        for (size_t i = 0; i < handles.size(); ++i)
-        {
-            const auto &img = transientAlloc->Get(i);
-            transientTextures[i] =
-                    Texture{.image = img.image, .view = img.view, .format = img.format, .aspect_mask = img.aspect};
-            resources[handles[i]].transient->allocIndex = static_cast<int>(i);
-        }
-    }
-
-    void FrameGraph::EmitStageEntryBarriers(const uint32_t renderStageIndex, const CommandBuffer &commandBuffer) const
-    {
-        std::vector<VkImageMemoryBarrier2> barriers;
-        for (const auto &b: stageEntryBarriers)
-        {
-            if (b.stage != renderStageIndex)
+            if (p.image && p.allocatedFor == size && p.imageDesc.usage == usage)
                 continue;
 
-            const Texture t = ResolveTransient(b.resource);
-            if (t.image == VK_NULL_HANDLE)
-                continue;
+            FreePhysical(p);
 
-            VkImageMemoryBarrier2 ib{};
-            ib.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            // Wait for whatever used this memory before: the previous frame, the previous stage, or
-            // another transient aliasing the same bytes.
-            ib.srcStageMask        = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-            ib.srcAccessMask       = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-            ib.dstStageMask        = b.dstStage;
-            ib.dstAccessMask       = b.dstAccess;
-            ib.oldLayout           = b.oldLayout;
-            ib.newLayout           = b.newLayout;
-            ib.srcQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            ib.dstQueueFamilyIndex = VK_QUEUE_FAMILY_IGNORED;
-            ib.image               = t.image;
-            ib.subresourceRange    = {t.aspect_mask, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-            barriers.push_back(ib);
+            // mipLevels == 0: the full chain for this size (floor(log2(max side)) + 1).
+            uint32_t mips = p.key.mipLevels;
+            if (mips == 0)
+            {
+                mips = 1;
+                for (uint32_t side = std::max(size.x, size.y); side > 1; side >>= 1)
+                    ++mips;
+            }
+
+            RHI::ImageDesc d;
+            d.extent      = {size.x, size.y, std::max(1u, p.key.depth)};
+            d.type        = p.key.cube ? RHI::ImageType::Cube
+                            : p.key.depth > 1 ? RHI::ImageType::Image3D
+                                              : RHI::ImageType::Image2D;
+            d.format      = p.key.format;
+            d.usage       = usage;
+            d.memory      = RHI::MemoryUsage::DeviceLocal;
+            d.samples     = 1;
+            d.mipLevels   = mips;
+            d.arrayLayers = p.key.cube ? 6u : p.key.arrayLayers;
+            d.debugName   = p.debugName.c_str();
+
+            auto image = dev.CreateImage(d);
+            if (!image)
+            {
+                Log::Error("FrameGraph: failed to allocate '{}' ({}x{}, format {}): {}", p.debugName, size.x, size.y,
+                           static_cast<int>(d.format), RHI::ToString(image.error()));
+                continue;
+            }
+
+            RHI::ImageViewDesc vd;
+            vd.image  = *image;
+            auto view = dev.CreateImageView(vd);
+            if (!view)
+            {
+                Log::Error("FrameGraph: failed to create a view for '{}': {}", p.debugName,
+                           RHI::ToString(view.error()));
+                dev.Destroy(*image);
+                continue;
+            }
+
+            p.image        = *image;
+            p.view         = *view;
+            p.imageDesc    = d;
+            p.allocatedFor = size;
+            p.state        = ResourceState::Undefined; // fresh image
+            p.needsClear   = p.key.clearOnAllocate;
+            ++p.generation;
         }
 
-        if (barriers.empty())
-            return;
-
-        VkDependencyInfo dep{};
-        dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-        dep.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
-        dep.pImageMemoryBarriers    = barriers.data();
-        vkCmdPipelineBarrier2(commandBuffer, &dep);
-    }
-
-    void FrameGraph::EmitPassBarriers(const EngineRenderpass &pass, const CommandBuffer &commandBuffer) const
-    {
-        const auto it = passBarriers.find(&pass);
-        if (it == passBarriers.end())
-            return;
-
-        VkMemoryBarrier2 mb{};
-        mb.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER_2;
-        mb.srcStageMask  = it->second.srcStage;
-        mb.srcAccessMask = it->second.srcAccess;
-        mb.dstStageMask  = it->second.dstStage;
-        mb.dstAccessMask = it->second.dstAccess;
-
-        VkDependencyInfo dep{};
-        dep.sType              = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-        dep.memoryBarrierCount = 1;
-        dep.pMemoryBarriers    = &mb;
-        vkCmdPipelineBarrier2(commandBuffer, &dep);
+        allocationDirty_ = false;
     }
 
     // ------------------------------------------------------------------------------------------
-    // Async compute
+    // Execution
     // ------------------------------------------------------------------------------------------
 
-    namespace
+    void FrameGraph::EmitBarriers(RHI::CommandList &cmd, const PassNode &node)
     {
-        template<typename F>
-        void ForEachAccess(const FrameGraphRenderpassNode &node, F &&fn)
-        {
-            for (const auto &a: node.each(FrameGraphRenderpassNode::Read{}))
-                fn(a.id);
-            for (const auto &a: node.each(FrameGraphRenderpassNode::Create{}))
-                fn(a.id);
-            for (const auto &a: node.each(FrameGraphRenderpassNode::Write{}))
-                fn(a.id);
-        }
-    } // namespace
+        std::vector<RHI::ImageBarrier> images;
+        images.reserve(node.imageBarriers.size());
 
-    void FrameGraph::BuildAsyncPlan()
+        for (const auto &pb: node.imageBarriers)
+        {
+            const GraphImage g = ResolveInternal(pb.resource);
+            if (!g.image)
+                continue; // import not available yet (or an allocation failed, already logged)
+
+            const ResourceState before = pb.beforeIsFrameStart ? RuntimeState(pb.resource) : pb.before;
+            if (pb.beforeIsFrameStart && before == pb.after && IsReadOnlyState(before))
+                continue; // read-only -> same read-only state: nothing to do
+
+            RHI::ImageBarrier b;
+            b.image  = g.image;
+            b.before = before;
+            b.after  = pb.after;
+            images.push_back(b);
+        }
+
+        if (!images.empty() || !node.memoryBarriers.empty())
+            cmd.Barrier(images, {}, node.memoryBarriers);
+    }
+
+    void FrameGraph::EmitFinalBarriers(RHI::CommandList &cmd)
     {
-        using QueueKind = FrameGraphRenderpassNode::QueueKind;
+        std::vector<RHI::ImageBarrier> images;
 
-        asyncGroups.clear();
-        asyncPasses.clear();
-        activeGroup = -1;
-
-        const auto isAsync = [&](const uint32_t n) { return nodes[n].Queue() == QueueKind::AsyncCompute; };
-        if (std::ranges::none_of(order, isAsync))
-            return;
-
-        const auto *device = RenderSystem::Get()->GetLogicalDevice();
-        if (!device->SupportsAsyncCompute())
+        for (ResourceHandle h = 0; h < resources_.size(); ++h)
         {
-            Log::Info("FrameGraph: async compute requested but unavailable (needs a dedicated compute queue "
-                      "family and timeline semaphores); async passes run inline on the graphics queue");
-            return;
-        }
-        if (!lane)
-            lane = std::make_unique<AsyncComputeLane>();
-
-        const auto dependsOn = BuildDependencyEdges();
-
-        constexpr size_t kCulled = ~size_t{0};
-        std::vector<size_t> pos(nodes.size(), kCulled);
-        for (size_t i = 0; i < order.size(); ++i)
-            pos[order[i]] = i;
-
-        const auto stageOf = [&](const uint32_t n) { return nodes[n].GetPass()->GetStage().first; };
-
-        std::set<uint32_t> stages;
-        for (const uint32_t idx: order)
-            if (isAsync(idx))
-                stages.insert(stageOf(idx));
-
-        for (const uint32_t s: stages)
-        {
-            std::vector<uint32_t> candidates; // execution order
-            for (const uint32_t idx: order)
-                if (isAsync(idx) && stageOf(idx) == s)
-                    candidates.push_back(idx);
-            std::unordered_set<uint32_t> members(candidates.begin(), candidates.end());
-
-            size_t joinPos      = kCulled;
-            uint32_t joinNode   = ~0u;
-            uint32_t laterStage = ~0u;
-
-            for (bool changed = true; changed;)
-            {
-                changed = false;
-
-                // (1) Fork happens at the start of the stage's sweep, so an async pass can't depend
-                //     on graphics work of its own stage: that work hasn't been recorded yet.
-                for (const uint32_t m: candidates)
-                {
-                    if (!members.contains(m))
-                        continue;
-                    for (const uint32_t d: dependsOn[m])
-                    {
-                        if (pos[d] == kCulled || stageOf(d) != s || members.contains(d))
-                            continue;
-                        Log::Warning("FrameGraph: async pass '{}' depends on graphics-queue pass '{}' of the same "
-                                     "render stage; it runs inline.",
-                                     nodes[m].Name(), nodes[d].Name());
-                        members.erase(m);
-                        changed = true;
-                        break;
-                    }
-                }
-
-                // (2) Earliest graphics consumer of any member's output decides where to join.
-                joinPos    = kCulled;
-                joinNode   = ~0u;
-                laterStage = ~0u;
-                for (const uint32_t idx: order)
-                {
-                    if (members.contains(idx))
-                        continue;
-                    const bool consumes =
-                            std::ranges::any_of(dependsOn[idx], [&](const uint32_t d) { return members.contains(d); });
-                    if (!consumes)
-                        continue;
-
-                    const uint32_t cs = stageOf(idx);
-                    if (cs == s)
-                    {
-                        if (pos[idx] < joinPos)
-                        {
-                            joinPos  = pos[idx];
-                            joinNode = idx;
-                        }
-                    } else if (cs > s)
-                        laterStage = std::min(laterStage, cs);
-                }
-
-                // (3) A member that sits after that consumer would be recorded after the join.
-                if (joinNode != ~0u)
-                    for (const uint32_t m: candidates)
-                        if (members.contains(m) && pos[m] > joinPos)
-                        {
-                            Log::Warning("FrameGraph: async pass '{}' is declared after its first consumer '{}' in "
-                                         "render stage {}; it runs inline.",
-                                         nodes[m].Name(), nodes[joinNode].Name(), s);
-                            members.erase(m);
-                            changed = true;
-                        }
-            }
-
-            if (members.empty())
+            auto &e = resources_[h];
+            if (!e.touched)
                 continue;
 
-            // Images the group touches change queue family at fork and back at join.
-            AsyncGroup g;
-            g.stage = s;
-            std::set<ResourceHandle> touched;
-            for (const uint32_t m: candidates)
-                if (members.contains(m))
-                    ForEachAccess(nodes[m], [&](const ResourceHandle r) { touched.insert(r); });
-
-            bool ok = true;
-            for (const ResourceHandle r: touched)
+            if (e.kind == ResourceEntry::Kind::Owned)
             {
-                const VkImageLayout layout = resources[r].transient ? GetPlannedLayout(r, s) : resources[r].restLayout;
-                if (layout == VK_IMAGE_LAYOUT_UNDEFINED)
-                {
-                    Log::Error("FrameGraph: async group of render stage {} touches '{}', whose layout isn't known. "
-                               "Pass restLayout to FrameGraph::ImportResource() (imports) or use it only as "
-                               "sampled/storage (transients). The group runs inline.",
-                               s, resources[r].name);
-                    ok = false;
-                    break;
-                }
-                g.transfers.push_back({r, layout});
-            }
-            if (!ok)
+                // Runtime state continues from the plan's last state next frame.
+                if (e.physical >= 0)
+                    physicals_[e.physical].state = physicals_[e.physical].planFinal;
                 continue;
-
-            if (joinNode != ~0u)
-            {
-                g.joinKind = AsyncGroup::JoinKind::BeforePass;
-                g.joinPass = nodes[joinNode].GetPass();
-            } else if (laterStage != ~0u)
-            {
-                g.joinKind  = AsyncGroup::JoinKind::AtStageEntry;
-                g.joinStage = laterStage;
             }
 
-            // While the compute queue owns an image, no graphics pass may touch it.
-            const auto inWindow = [&](const uint32_t n)
+            const ResourceState target =
+                    e.kind == ResourceEntry::Kind::Backbuffer ? ResourceState::Present : e.rest;
+            if (target == ResourceState::Undefined || e.planFinal == ResourceState::Undefined)
             {
-                const uint32_t ns = stageOf(n);
-                switch (g.joinKind)
+                e.state = e.planFinal;
+                continue;
+            }
+
+            if (e.planFinal != target)
+            {
+                if (const GraphImage g = ResolveInternal(h); g.image)
                 {
-                    case AsyncGroup::JoinKind::BeforePass:
-                        return ns == s && pos[n] < joinPos;
-                    case AsyncGroup::JoinKind::AtStageEntry:
-                        return ns >= s && ns < g.joinStage;
-                    default:
-                        return ns >= s;
+                    RHI::ImageBarrier b;
+                    b.image  = g.image;
+                    b.before = e.planFinal;
+                    b.after  = target;
+                    images.push_back(b);
                 }
-            };
-            for (const uint32_t idx: order)
+            }
+            e.state = target;
+        }
+
+        if (!images.empty())
+            cmd.Barrier(images);
+    }
+
+    bool FrameGraph::BeginPassRendering(RHI::CommandList &cmd, const PassNode &node, UVec2 &outExtent)
+    {
+        RHI::RenderingInfo info;
+        uint32_t width = ~0u, height = ~0u;
+
+        const auto fit = [&](const GraphImage &g)
+        {
+            width  = std::min(width, g.width);
+            height = std::min(height, g.height);
+        };
+
+        for (const auto &ct: node.colorTargets)
+        {
+            if (ct.resource == kInvalidResource)
             {
-                if (members.contains(idx) || !inWindow(idx))
+                Log::Error("FrameGraph: pass '{}' has a gap in its colour attachment slots; pass skipped", node.name);
+                return false;
+            }
+            const GraphImage g = ResolveInternal(ct.resource);
+            if (!g)
+            {
+                Log::Error("FrameGraph: pass '{}': colour attachment '{}' has no image; pass skipped", node.name,
+                           resources_[ct.resource].name);
+                return false;
+            }
+
+            RHI::RenderAttachment a;
+            a.view       = g.view;
+            a.state      = ResourceState::RenderTarget;
+            a.load       = node.Creates(ct.resource) ? RHI::LoadOp::Clear : RHI::LoadOp::Load;
+            a.store      = RHI::StoreOp::Store;
+            a.clearColor = ct.clear;
+            info.color[info.colorCount++] = a;
+            fit(g);
+        }
+
+        if (node.depthTarget)
+        {
+            const auto &dt     = *node.depthTarget;
+            const GraphImage g = ResolveInternal(dt.resource);
+            if (!g)
+            {
+                Log::Error("FrameGraph: pass '{}': depth attachment '{}' has no image; pass skipped", node.name,
+                           resources_[dt.resource].name);
+                return false;
+            }
+
+            RHI::RenderAttachment a;
+            a.view                  = g.view;
+            a.state                 = dt.readOnly ? ResourceState::DepthRead : ResourceState::DepthWrite;
+            a.load                  = (!dt.readOnly && node.Creates(dt.resource)) ? RHI::LoadOp::Clear
+                                                                                  : RHI::LoadOp::Load;
+            a.store                 = RHI::StoreOp::Store;
+            a.clearDepthStencil     = dt.clear;
+            info.depthStencil       = a;
+            info.hasDepthStencil    = true;
+            fit(g);
+        }
+
+        if (width == ~0u || width == 0 || height == 0)
+        {
+            Log::Error("FrameGraph: pass '{}' has no renderable attachment extent; pass skipped", node.name);
+            return false;
+        }
+
+        info.area      = {0, 0, width, height};
+        info.debugName = node.name.c_str();
+        outExtent      = {width, height};
+
+        // Dynamic state persists for the pass; set it up front so the pass can just draw.
+        cmd.SetViewport({0.0f, 0.0f, static_cast<float>(width), static_cast<float>(height), 0.0f, 1.0f});
+        cmd.SetScissor({0, 0, width, height});
+        cmd.BeginRendering(info);
+        return true;
+    }
+
+    void FrameGraph::Execute(RHI::CommandList &cmd)
+    {
+        if (!compiled_)
+            Compile();
+        if (allocationDirty_)
+            AllocatePhysicalImages();
+
+        // Persistent images that asked for it start every (re)allocation as zeros (history buffers).
+        for (auto &p: physicals_)
+        {
+            if (!p.needsClear || !p.image)
+                continue;
+            p.needsClear = false;
+
+            RHI::ImageBarrier toTarget;
+            toTarget.image  = p.image;
+            toTarget.before = p.state;
+            toTarget.after  = ResourceState::RenderTarget;
+            cmd.Barrier(std::span(&toTarget, 1));
+
+            RHI::RenderingInfo info;
+            info.area                     = {0, 0, p.allocatedFor.x, p.allocatedFor.y};
+            // Array images (history buffers with layers) are cleared layer by layer; cube images are not clearable this
+            // way (a cube view can't be an attachment).
+            info.layerCount               = p.key.cube ? 1u : std::max(1u, p.imageDesc.arrayLayers);
+            info.color[0].view            = p.view;
+            info.color[0].load            = RHI::LoadOp::Clear;
+            info.color[0].store           = RHI::StoreOp::Store;
+            info.color[0].clearColor      = {p.key.clearValue[0], p.key.clearValue[1], p.key.clearValue[2],
+                                             p.key.clearValue[3]};
+            info.colorCount               = 1;
+            info.debugName                = "FrameGraph.ClearOnAllocate";
+            cmd.BeginRendering(info);
+            cmd.EndRendering();
+            p.state = ResourceState::RenderTarget;
+        }
+
+        for (const uint32_t idx: order_)
+        {
+            PassNode &node = nodes_[idx];
+
+            if (node.async && !warnedAsync_)
+            {
+                warnedAsync_ = true;
+                Log::Info("FrameGraph: async compute is not ported to the RHI yet; AsyncCompute passes run inline "
+                          "on the graphics queue");
+            }
+
+            cmd.BeginDebugGroup(node.name.c_str());
+            EmitBarriers(cmd, node);
+
+            UVec2 extent{0, 0};
+            bool rendering = false;
+            if (!node.colorTargets.empty() || node.depthTarget)
+            {
+                if (!BeginPassRendering(cmd, node, extent))
+                {
+                    cmd.EndDebugGroup();
                     continue;
-                ForEachAccess(nodes[idx],
-                              [&](const ResourceHandle r)
-                              {
-                                  if (ok && touched.contains(r))
-                                  {
-                                      Log::Error("FrameGraph: graphics pass '{}' uses '{}' while the async compute "
-                                                 "group of render stage {} owns it (queue ownership). The group "
-                                                 "runs inline.",
-                                                 nodes[idx].Name(), resources[r].name, s);
-                                      ok = false;
-                                  }
-                              });
-                if (!ok)
-                    break;
+                }
+                rendering = true;
             }
-            if (!ok)
-                continue;
 
-            for (const uint32_t m: candidates)
-                if (members.contains(m))
-                    asyncPasses.insert(nodes[m].GetPass());
-
-            Log::Info("FrameGraph: render stage {} runs {} pass(es) on the async compute queue ({} image(s) "
-                      "transferred)",
-                      s, members.size(), g.transfers.size());
-            asyncGroups.push_back(std::move(g));
-        }
-    }
-
-    void FrameGraph::RecordOwnershipTransfers(const CommandBuffer &cmd, const AsyncGroup &group,
-                                              const uint32_t srcFamily, const uint32_t dstFamily,
-                                              const bool release) const
-    {
-        std::vector<VkImageMemoryBarrier2> barriers;
-        for (const auto &t: group.transfers)
-        {
-            const Texture tex = Resolve(t.resource);
-            if (tex.image == VK_NULL_HANDLE)
-                continue;
-
-            VkImageAspectFlags aspect = tex.aspect_mask;
-            if (Image::HasStencil(tex.format))
-                aspect |= VK_IMAGE_ASPECT_STENCIL_BIT; // transfers must cover every aspect of the image
-
-            // A queue family ownership transfer is a release on the source queue + a matching acquire
-            // on the destination queue (same families, same layouts). Layout is deliberately unchanged:
-            // passes keep working with the layouts they use today.
-            VkImageMemoryBarrier2 b{};
-            b.sType = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            if (release)
+            if (node.execute)
             {
-                b.srcStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-                b.srcAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-                // dst scope is ignored for a release (the semaphore provides it)
-            } else
-            {
-                b.dstStageMask  = VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT;
-                b.dstAccessMask = VK_ACCESS_2_MEMORY_READ_BIT | VK_ACCESS_2_MEMORY_WRITE_BIT;
-                // src scope is ignored for an acquire
+                PassContext ctx(*this, cmd, extent);
+                node.execute(ctx);
             }
-            b.oldLayout           = t.layout;
-            b.newLayout           = t.layout;
-            b.srcQueueFamilyIndex = srcFamily;
-            b.dstQueueFamilyIndex = dstFamily;
-            b.image               = tex.image;
-            b.subresourceRange    = {aspect, 0, VK_REMAINING_MIP_LEVELS, 0, VK_REMAINING_ARRAY_LAYERS};
-            barriers.push_back(b);
+
+            if (rendering)
+                cmd.EndRendering();
+            cmd.EndDebugGroup();
         }
 
-        if (barriers.empty())
-            return;
-
-        VkDependencyInfo dep{};
-        dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
-        dep.imageMemoryBarrierCount = static_cast<uint32_t>(barriers.size());
-        dep.pImageMemoryBarriers    = barriers.data();
-        vkCmdPipelineBarrier2(cmd, &dep);
-    }
-
-    void FrameGraph::DoFork(const size_t group, CommandBuffer &gfx)
-    {
-        const auto *dev       = RenderSystem::Get()->GetLogicalDevice();
-        const uint32_t gfxFam = dev->GetGraphicsFamily();
-        const uint32_t cmpFam = dev->GetComputeFamily();
-        const auto &g         = asyncGroups[group];
-
-        RecordOwnershipTransfers(gfx, g, gfxFam, cmpFam, true);      // release on graphics
-        CommandBuffer &compute = lane->Fork(gfx);                    // submits gfx's segment, signals fork value
-        RecordOwnershipTransfers(compute, g, gfxFam, cmpFam, false); // acquire on compute
-        activeGroup = static_cast<int>(group);
-    }
-
-    void FrameGraph::DoJoin(CommandBuffer &gfx)
-    {
-        const auto *dev       = RenderSystem::Get()->GetLogicalDevice();
-        const uint32_t gfxFam = dev->GetGraphicsFamily();
-        const uint32_t cmpFam = dev->GetComputeFamily();
-        const auto &g         = asyncGroups[activeGroup];
-
-        RecordOwnershipTransfers(lane->Compute(), g, cmpFam, gfxFam, true); // release on compute
-        lane->Join(gfx);                                                    // submit compute, gate gfx
-        RecordOwnershipTransfers(gfx, g, cmpFam, gfxFam, false);            // acquire on graphics
-        activeGroup = -1;
-    }
-
-    void FrameGraph::AsyncBeginFrame(const size_t slot, const size_t slotCount)
-    {
-        if (!lane)
-            return;
-        // A frame abandoned mid-fork (stale swapchain) leaves the compute buffer recording: close it.
-        if (lane->Active())
-            lane->Compute().End();
-        activeGroup = -1;
-        lane->BeginFrame(slot, slotCount);
-    }
-
-    void FrameGraph::AsyncJoinAtStageEntry(const uint32_t renderStage, const CommandBuffer &gfx)
-    {
-        if (activeGroup < 0)
-            return;
-        const auto &g = asyncGroups[activeGroup];
-        if (g.joinKind == AsyncGroup::JoinKind::AtStageEntry && g.joinStage <= renderStage)
-            DoJoin(const_cast<CommandBuffer &>(gfx)); // the object is the frame's own non-const buffer
-    }
-
-    void FrameGraph::AsyncFork(const uint32_t renderStage, const CommandBuffer &gfx)
-    {
-        if (!lane)
-            return;
-        for (size_t i = 0; i < asyncGroups.size(); ++i)
-        {
-            if (asyncGroups[i].stage != renderStage)
-                continue;
-            auto &cmd = const_cast<CommandBuffer &>(gfx);
-            if (activeGroup >= 0)
-                DoJoin(cmd); // one compute buffer at a time: close the previous group first
-            DoFork(i, cmd);
-            return;
-        }
-    }
-
-    void FrameGraph::AsyncEndOfSweep(const uint32_t renderStage, const CommandBuffer &gfx)
-    {
-        if (activeGroup < 0)
-            return;
-        const auto &g = asyncGroups[activeGroup];
-        if (g.stage == renderStage && g.joinKind == AsyncGroup::JoinKind::BeforePass)
-            DoJoin(const_cast<CommandBuffer &>(gfx));
-    }
-
-    void FrameGraph::AsyncFinish(const CommandBuffer &gfx)
-    {
-        if (activeGroup >= 0)
-            DoJoin(const_cast<CommandBuffer &>(gfx));
-    }
-
-    const CommandBuffer &FrameGraph::BeginPass(const EngineRenderpass &pass, const CommandBuffer &gfx)
-    {
-        if (activeGroup < 0)
-            return gfx;
-
-        const auto &g = asyncGroups[activeGroup];
-        if (g.joinKind == AsyncGroup::JoinKind::BeforePass && g.joinPass == &pass)
-            DoJoin(const_cast<CommandBuffer &>(gfx));
-
-        if (activeGroup >= 0 && asyncPasses.contains(&pass))
-            return lane->Compute();
-        return gfx;
+        EmitFinalBarriers(cmd);
     }
 } // namespace SF::Engine

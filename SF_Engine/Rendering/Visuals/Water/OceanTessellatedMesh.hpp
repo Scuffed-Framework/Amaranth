@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <Rendering/RHI/Memory/Buffer.hpp>
 #include <Rendering/Visuals/Mesh/Mesh.hpp>
 #include <memory>
@@ -21,8 +21,8 @@ namespace SF::Engine
      * Gerstner wave displacement is still applied per-vertex in the
      * tessellation evaluation shader, on top of this curved base position.
      *
-     * Vertex layout matches SF::Engine::PatchVertex (location 0 = position,
-     * 1 = uv, 2 = normal) so PatchVertex::GetVertexInput() applies directly.
+     * Vertex layout matches SF::Engine::Vertex (location 0 = position,
+     * 1 = uv, 2 = normal) so Vertex::GetVertexInput() applies directly.
      *
      * Control-point ordering per patch (CCW, as seen from above the tangent
      * plane):
@@ -68,7 +68,7 @@ namespace SF::Engine
          * Must be called inside an active render pass bound with a
          * PATCH_LIST pipeline (patchControlPoints = 4).
          */
-        void Draw(const CommandBuffer &cmd, uint32_t instanceCount = 1) const;
+        void Draw(RHI::CommandList &cmd, uint32_t instanceCount = 1) const;
 
         uint32_t GetTotalPatches() const { return patchCount_ * patchCount_; }
         uint32_t GetVertexCount() const { return vertexCount_; }

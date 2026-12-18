@@ -2,10 +2,9 @@
 
 #include <EntityComponentSystem/Component.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
-#include <Math/BasicMath.hpp>
-#include <Math/Vector.hpp>
+#include <Math/Math.hpp>
+#include <Math/TypeSerialization.hpp>
 #include <Rendering/Visuals/Material/Color/Color.hpp>
-#include <Scene/SceneSerialization.hpp>
 #include <string>
 #include "LightingTypes.hpp"
 

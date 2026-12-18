@@ -153,7 +153,7 @@ namespace SF::Engine
     {
     public:
         void Write(std::ostream &os) const;
-        void Write(const std::filesystem::path &filename) const;
+        void Write(const File &filename) const;
         [[nodiscard]] std::string ToString() const;
 
         float width  = 100.0f;
@@ -165,11 +165,11 @@ namespace SF::Engine
 
     // Load: parsed and rasterized by plutosvg (RGBA8, straight alpha).
     // Write: embeds the bitmap as a base64 BMP <image> inside an SVG wrapper.
-    class BitmapSvg : public Bitmap::Registrar<BitmapSvg>
+    class BitmapSvg
     {
     public:
-        static void Load(Bitmap &bitmap, const std::filesystem::path &filename);
-        static void Write(const Bitmap &bitmap, const std::filesystem::path &filename);
+        static bool Load(Bitmap &bitmap, const File &filename);
+        static void Write(const Bitmap &bitmap, const File &filename);
 
         // Rasterizes SVG markup directly (embedded icons, generated documents, ...).
         // width/height == 0 uses the document's own size; if only one is given the other keeps the aspect ratio.
@@ -177,7 +177,5 @@ namespace SF::Engine
         static void LoadFromMemory(Bitmap &bitmap, std::string_view svg, Ui32Vec2 size = {0, 0});
         // todo: impl & take data from svgbuilder
 
-    private:
-        static inline bool registered = Register("svg", "SVG");
     };
 } // namespace SF::Engine

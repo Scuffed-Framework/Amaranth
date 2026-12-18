@@ -8,7 +8,6 @@
 #include <string_view>
 
 #include <Math/Math.hpp>
-#include <Math/Vector.hpp>
 
 #include <LowLevel/Reflection/RTTI/SerializeContext.hpp>
 
@@ -402,7 +401,6 @@ namespace SF::Engine
         static const Color Silver;
 
         float r = 0.0f, g = 0.0f, b = 0.0f, a = 1.0f;
-
 
     private:
         static constexpr int ComponentIndex(char ch) noexcept

@@ -1,11 +1,12 @@
 #pragma once
 
-#include <Math/Vector.hpp>
-#include <Rendering/FrameGraph/Stage.hpp>
-#include <Rendering/RHI/Shaders/Parser/Parser.hpp>
+#include <filesystem>
+#include <memory>
+#include <vector>
+
+#include <Math/Math.hpp>
 #include <Rendering/RHI/Shaders/Shader.hpp>
-#include <array>
-#include <optional>
+
 #include "Pipeline.hpp"
 #include "RenderTargetFormats.hpp"
 
@@ -16,22 +17,17 @@
 
 namespace SF::Engine
 {
-
-    class ImageDepth;
-    class Image2d;
-
     /**
-     * @brief Class that represents a RenderSystem pipeline.
+     * @brief A graphics pipeline built on the RHI. Renders into the attachment formats of a RenderTargetFormats
+     * (dynamic rendering), with viewport / scissor / depth bias dynamic.
+     *
+     * Shader modules are compiled from a .shader file; bind set 0 is derived from reflection (update-after-bind),
+     * set 1 is the shared sampler set, further sets come from Desc::additionalLayouts. Construction throws
+     * std::runtime_error with a readable message on any failure.
      */
     class RhiRenderPipeline : public Pipeline
     {
     public:
-        enum class Mode
-        {
-            Polygon,
-            MRT
-        };
-
         enum class Depth
         {
             None      = 0,
@@ -41,278 +37,74 @@ namespace SF::Engine
         };
 
         /**
-         * @brief Common blend presets, mirroring the built-in surface blend modes
-         * you'd find in Unity (Opaque / Alpha / Premultiply / Additive / Multiply).
-         * Use Custom + the `blendStates` constructor parameter for anything these
-         * presets don't cover, or when different attachments in an MRT pipeline
-         * need different blend equations.
+         * @brief Common blend presets. Use Custom + `Desc::blendStates` for anything these don't cover, or when
+         * different attachments of an MRT pipeline need different blend equations.
          */
         enum class Blend
         {
-            Opaque,             ///< blendEnable = false, straight overwrite.
-            AlphaBlend,         ///< "Straight"/non-premultiplied alpha: src*srcA + dst*(1-srcA)
+            Opaque,             ///< blending off, straight overwrite.
+            AlphaBlend,         ///< non-premultiplied alpha: src*srcA + dst*(1-srcA)
             PremultipliedAlpha, ///< src*1 + dst*(1-srcA). Use when the shader outputs premultiplied colour.
             Additive,           ///< src*srcA + dst*1
             Multiply,           ///< src*dst
             Screen,             ///< src + dst - src*dst
-            Custom              ///< Ignore this enum; use the explicit `blendStates` vector as-is.
+            Custom              ///< use `Desc::blendStates` as-is (exactly one per colour attachment)
         };
 
-        /**
-         * Builds a single VkPipelineColorBlendAttachmentState for one of the Blend presets.
-         * Public so callers building a Custom vector can start from a preset and tweak it.
-         */
-        [[nodiscard]] static VkPipelineColorBlendAttachmentState
-        MakeBlendAttachmentState(Blend preset,
-                                 VkColorComponentFlags writeMask = VK_COLOR_COMPONENT_R_BIT | VK_COLOR_COMPONENT_G_BIT |
-                                                                   VK_COLOR_COMPONENT_B_BIT | VK_COLOR_COMPONENT_A_BIT);
-
-        /**
-         * Creates a new pipeline.
-         * @param stage The RenderSystem stage this pipeline will be run on.
-         * @param shaderPath Path to the .shader file to load.
-         * @param vertexInputs The vertex inputs that will be used as a shaders input.
-         * @param defines A list of defines added to the top of each shader.
-         * @param mode The mode this pipeline will run in.
-         * @param depth The depth read/write that will be used.
-         * @param topology The topology of the input assembly.
-         * @param polygonMode The polygon draw mode.
-         * @param cullMode The vertex cull mode.
-         * @param frontFace The direction to render faces.
-         * @param pushDescriptors If no actual descriptor sets are allocated but instead pushed.
-         * @param additionalLayouts Extra descriptor set layouts appended after set 0 (this
-         *        pipeline's own set) and set 1 (shared samplers); e.g. a per-material or
-         *        per-pass set.
-         * @param blend Blend preset applied to every colour attachment. In MRT mode every
-         *        attachment shares this preset unless you pass Blend::Custom.
-         * @param blendStates Only consulted when `blend == Blend::Custom`. Must contain exactly
-         *        1 entry for Mode::Polygon, or exactly `attachmentCount` entries for Mode::MRT.
-         * @param patchControlPoints Control points per patch; only used when the .shader contains
-         *        tessellation stages (topology is then forced to PATCH_LIST). 0 = default of 3.
-         */
-        RhiRenderPipeline(
-                Stage stage, std::filesystem::path shaderPath, std::vector<Shader::VertexInput> vertexInputs,
-                std::vector<Shader::Define> defines = {}, Mode mode = Mode::Polygon, Depth depth = Depth::ReadWrite,
-                VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                VkPolygonMode polygonMode = VK_POLYGON_MODE_FILL, VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT,
-                VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, bool pushDescriptors = false,
-                std::vector<VkDescriptorSetLayout> additionalLayouts = {}, Blend blend = Blend::PremultipliedAlpha,
-                std::vector<VkPipelineColorBlendAttachmentState> blendStates = {}, uint32_t patchControlPoints = 0);
-
-        /**
-         * Offscreen constructor : uses a caller-supplied VkRenderPass instead of
-         * querying one from the RenderSystem stage.  Use this for one-shot LUT
-         * bake pipelines that render into images unrelated to the swap chain.
-         *
-         * IsMultisampled() always returns false for offscreen pipelines.
-         */
-        RhiRenderPipeline(VkRenderPass offscreenRenderPass, uint32_t subpassIndex, std::filesystem::path shaderPath,
-                          std::vector<Shader::VertexInput> vertexInputs = {}, std::vector<Shader::Define> defines = {},
-                          Depth depth = Depth::None, VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                          VkPolygonMode polygonMode                            = VK_POLYGON_MODE_FILL,
-                          VkCullModeFlags cullMode                             = VK_CULL_MODE_NONE,
-                          VkFrontFace frontFace                                = VK_FRONT_FACE_COUNTER_CLOCKWISE,
-                          std::vector<VkDescriptorSetLayout> additionalLayouts = {}, Blend blend = Blend::Opaque,
-                          std::vector<VkPipelineColorBlendAttachmentState> blendStates = {},
-                          uint32_t patchControlPoints                                  = 0);
-
-        /**
-         * Stage-free constructor: renders into the attachment formats in `targets` instead of a
-         * RenderSystem stage/subpass (dynamic rendering; see RenderTargetFormats). Same parameters
-         * as the Stage constructor otherwise. A pipeline with exactly one colour target behaves
-         * like Mode::Polygon; any other count gets one blend state per target (Mode::MRT rules).
-         *
-         * Like offscreen pipelines these are not tied to a stage, so GetImage()/GetDepthStencil()/
-         * GetRenderArea() need an explicit stage index.
-         */
-        RhiRenderPipeline(
-                RenderTargetFormats targets, std::filesystem::path shaderPath,
-                std::vector<Shader::VertexInput> vertexInputs, std::vector<Shader::Define> defines = {},
-                Depth depth = Depth::ReadWrite, VkPrimitiveTopology topology = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                VkPolygonMode polygonMode = VK_POLYGON_MODE_FILL, VkCullModeFlags cullMode = VK_CULL_MODE_BACK_BIT,
-                VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, bool pushDescriptors = false,
-                std::vector<VkDescriptorSetLayout> additionalLayouts = {}, Blend blend = Blend::Opaque,
-                std::vector<VkPipelineColorBlendAttachmentState> blendStates = {}, uint32_t patchControlPoints = 0);
-
-        ~RhiRenderPipeline() override;
-
-        /**
-         * Gets the depth stencil used in a stage. Offscreen pipelines must pass an
-         * explicit `stage`; they aren't tied to a RenderSystem stage.
-         */
-        [[nodiscard]] const ImageDepth *GetDepthStencil(const std::optional<uint32_t> &stage = std::nullopt) const;
-
-        [[nodiscard]] const Image2d *GetImage(uint32_t index,
-                                              const std::optional<uint32_t> &stage = std::nullopt) const;
-
-        [[nodiscard]] RhiRenderArea GetRenderArea(const std::optional<uint32_t> &stage = std::nullopt) const;
-
-        [[nodiscard]] const Stage &GetStage() const { return stage; }
-        [[nodiscard]] const std::filesystem::path &GetShaderPath() const { return shaderPath; }
-        [[nodiscard]] const std::vector<Shader::VertexInput> &GetVertexInputs() const { return vertexInputs; }
-        [[nodiscard]] const std::vector<Shader::Define> &GetDefines() const { return defines; }
-        [[nodiscard]] Mode GetMode() const { return mode; }
-        [[nodiscard]] Depth GetDepth() const { return depth; }
-        [[nodiscard]] Blend GetBlend() const { return blend; }
-        [[nodiscard]] VkPrimitiveTopology GetTopology() const { return topology; }
-        [[nodiscard]] VkPolygonMode GetPolygonMode() const { return polygonMode; }
-        [[nodiscard]] VkCullModeFlags GetCullMode() const { return cullMode; }
-        [[nodiscard]] VkFrontFace GetFrontFace() const { return frontFace; }
-        [[nodiscard]] bool HasTessellation() const { return hasTessellationShader; }
-        [[nodiscard]] bool HasGeometry() const { return hasGeometryShader; }
-        [[nodiscard]] uint32_t GetPatchControlPoints() const { return patchControlPoints; }
-        [[nodiscard]] bool IsOffscreen() const { return isOffscreen_; }
-        /// True for pipelines built from RenderTargetFormats (no RenderSystem stage involved).
-        [[nodiscard]] bool IsStageless() const { return targets_.has_value(); }
-        [[nodiscard]] bool IsPushDescriptors() const override { return pushDescriptors; }
-        [[nodiscard]] const Shader *GetShader() const override { return shader.get(); }
-        [[nodiscard]] const VkDescriptorSetLayout &GetDescriptorSetLayout() const override
+        /// Everything about a graphics pipeline except where it renders to.
+        struct Desc
         {
-            return descriptorSetLayout;
-        }
-        [[nodiscard]] const VkDescriptorPool &GetDescriptorPool() const override { return descriptorPool; }
-        [[nodiscard]] const VkPipeline &GetPipeline() const override { return pipeline; }
-        [[nodiscard]] const VkPipelineLayout &GetPipelineLayout() const override { return pipelineLayout; }
-        [[nodiscard]] const VkPipelineBindPoint &GetPipelineBindPoint() const override { return pipelineBindPoint; }
+            std::filesystem::path shaderPath;
+            std::vector<Shader::VertexInput> vertexInputs;
+            std::vector<Shader::Define> defines;
+            Depth depth                     = Depth::ReadWrite;
+            RHI::PrimitiveTopology topology = RHI::PrimitiveTopology::TriangleList;
+            RHI::PolygonMode polygonMode    = RHI::PolygonMode::Fill;
+            RHI::CullMode cullMode          = RHI::CullMode::Back;
+            RHI::FrontFace frontFace        = RHI::FrontFace::CounterClockwise;
+            /// Extra bind layouts appended after set 0 (own) and set 1 (shared samplers), in order.
+            std::vector<RHI::RhiBindLayout> additionalLayouts;
+            Blend blend = Blend::PremultipliedAlpha;
+            /// Only consulted when blend == Custom: exactly one entry per colour attachment.
+            std::vector<RHI::BlendAttachment> blendStates;
+            /// Control points per patch; only used when the shader has tessellation stages (topology is then forced
+            /// to PatchList). 0 = 3.
+            uint32_t patchControlPoints = 0;
+        };
+
+        /// One blend attachment for a preset; start from this when building a Custom vector.
+        [[nodiscard]] static RHI::BlendAttachment
+        MakeBlendAttachmentState(Blend preset, RHI::ColorWriteMask writeMask = RHI::ColorWriteMask::All);
+
+        RhiRenderPipeline(RenderTargetFormats targets, Desc desc);
+        ~RhiRenderPipeline() override = default; // Pipeline destroys the RHI objects
+
+        [[nodiscard]] const Shader *GetShader() const override { return shader_.get(); }
+        [[nodiscard]] bool IsCompute() const override { return false; }
+
+        [[nodiscard]] const RenderTargetFormats &GetTargets() const { return targets_; }
+        [[nodiscard]] const Desc &GetDesc() const { return desc_; }
+        [[nodiscard]] const std::filesystem::path &GetShaderPath() const { return desc_.shaderPath; }
+        [[nodiscard]] const std::vector<Shader::VertexInput> &GetVertexInputs() const { return desc_.vertexInputs; }
+        [[nodiscard]] const std::vector<Shader::Define> &GetDefines() const { return desc_.defines; }
+        [[nodiscard]] Depth GetDepth() const { return desc_.depth; }
+        [[nodiscard]] Blend GetBlend() const { return desc_.blend; }
+        [[nodiscard]] RHI::PrimitiveTopology GetTopology() const { return desc_.topology; }
+        [[nodiscard]] RHI::PolygonMode GetPolygonMode() const { return desc_.polygonMode; }
+        [[nodiscard]] RHI::CullMode GetCullMode() const { return desc_.cullMode; }
+        [[nodiscard]] RHI::FrontFace GetFrontFace() const { return desc_.frontFace; }
+        [[nodiscard]] bool HasTessellation() const { return hasTessellation_; }
+        [[nodiscard]] bool HasGeometry() const { return hasGeometry_; }
+        [[nodiscard]] uint32_t GetPatchControlPoints() const { return desc_.patchControlPoints; }
 
     private:
         void CreateShaderProgram();
-        void CreateDescriptorLayout();
-        void CreateDescriptorLayout_UpdateAfterBind();
-        void CreateDescriptorPool();
-        void CreatePipelineLayout();
-        void CreateAttributes();
         void CreatePipeline();
-        void CreatePipelinePolygon();
-        void CreatePipelineMrt();
 
-        Stage stage;
-        std::filesystem::path shaderPath;
-        std::vector<Shader::VertexInput> vertexInputs;
-        std::vector<Shader::Define> defines;
-        Mode mode;
-        Depth depth;
-        VkPrimitiveTopology topology;
-        VkPolygonMode polygonMode;
-        VkCullModeFlags cullMode;
-        VkFrontFace frontFace;
-        bool pushDescriptors;
-
-        // Derived from the compiled shader's stages in CreateShaderProgram(); never set by callers.
-        bool hasTessellationShader  = false;
-        bool hasGeometryShader      = false;
-        uint32_t patchControlPoints = 0; // 0 = auto (3) when tessellation stages are present
-
-        std::shared_ptr<Shader> shader;
-        std::vector<VkDynamicState> dynamicStates;
-        std::vector<VkPipelineShaderStageCreateInfo> stages;
-
-        VkDescriptorSetLayout descriptorSetLayout = VK_NULL_HANDLE;
-        VkDescriptorPool descriptorPool           = VK_NULL_HANDLE;
-
-        VkPipeline pipeline             = VK_NULL_HANDLE;
-        VkPipelineLayout pipelineLayout = VK_NULL_HANDLE;
-        VkPipelineBindPoint pipelineBindPoint;
-
-        // Raw device handle stored at construction so the destructor never needs
-        // to call RenderSystem::Get() on a potentially-destroyed singleton.
-        VkDevice device_ = VK_NULL_HANDLE;
-
-        // Non-null only for the offscreen constructor : used directly in CreatePipeline()
-        VkRenderPass offscreenRenderPass_ = VK_NULL_HANDLE;
-        uint32_t offscreenSubpass_        = 0;
-        bool isOffscreen_                 = false;
-
-        // Set only by the RenderTargetFormats constructor.
-        std::optional<RenderTargetFormats> targets_;
-
-        VkPipelineVertexInputStateCreateInfo vertexInputStateCreateInfo = {};
-        VkPipelineInputAssemblyStateCreateInfo inputAssemblyState       = {};
-        VkPipelineRasterizationStateCreateInfo rasterizationState       = {};
-
-        Blend blend                                                            = Blend::PremultipliedAlpha;
-        std::vector<VkPipelineColorBlendAttachmentState> customBlendStates     = {}; // only used when blend == Custom
-        std::vector<VkPipelineColorBlendAttachmentState> blendAttachmentStates = {}; // resolved states actually used
-        std::vector<VkDescriptorSetLayout> additionalLayouts{};
-
-        VkPipelineColorBlendStateCreateInfo colourBlendState    = {};
-        VkPipelineDepthStencilStateCreateInfo depthStencilState = {};
-        VkPipelineViewportStateCreateInfo viewportState         = {};
-        VkPipelineMultisampleStateCreateInfo multisampleState   = {};
-        VkPipelineDynamicStateCreateInfo dynamicState           = {};
-        VkPipelineTessellationStateCreateInfo tessellationState = {};
-    };
-
-    class RenderPipelineCreate
-    {
-    public:
-        RenderPipelineCreate(std::filesystem::path shaderPath = {}, std::vector<Shader::VertexInput> vertexInputs = {},
-                             std::vector<Shader::Define> defines = {},
-                             RhiRenderPipeline::Mode mode        = RhiRenderPipeline::Mode::Polygon,
-                             RhiRenderPipeline::Depth depth      = RhiRenderPipeline::Depth::ReadWrite,
-                             VkPrimitiveTopology topology        = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST,
-                             VkPolygonMode polygonMode           = VK_POLYGON_MODE_FILL,
-                             VkCullModeFlags cullMode            = VK_CULL_MODE_BACK_BIT,
-                             VkFrontFace frontFace = VK_FRONT_FACE_COUNTER_CLOCKWISE, bool pushDescriptors = false,
-                             std::vector<VkDescriptorSetLayout> additionalLayouts = {},
-                             RhiRenderPipeline::Blend blend = RhiRenderPipeline::Blend::PremultipliedAlpha,
-                             std::vector<VkPipelineColorBlendAttachmentState> blendStates = {},
-                             uint32_t patchControlPoints                                  = 0) :
-            shaderPath(std::move(shaderPath)), vertexInputs(std::move(vertexInputs)), defines(std::move(defines)),
-            mode(mode), depth(depth), topology(topology), polygonMode(polygonMode), cullMode(cullMode),
-            frontFace(frontFace), pushDescriptors(pushDescriptors), additionalLayouts(std::move(additionalLayouts)),
-            blend(blend), blendStates(std::move(blendStates)), patchControlPoints(patchControlPoints)
-        {
-        }
-
-        /**
-         * Creates a new pipeline.
-         * @param pipelineStage The pipelines RenderSystem stage.
-         * @return The created RenderSystem pipeline.
-         */
-        [[nodiscard]] RhiRenderPipeline *Create(const Pipeline::Stage &pipelineStage) const
-        {
-            return new RhiRenderPipeline(pipelineStage, shaderPath, vertexInputs, defines, mode, depth, topology,
-                                         polygonMode, cullMode, frontFace, pushDescriptors, additionalLayouts, blend,
-                                         blendStates, patchControlPoints);
-        }
-
-        [[nodiscard]] const std::filesystem::path &GetShaderPath() const { return shaderPath; }
-        [[nodiscard]] const std::vector<Shader::VertexInput> &GetVertexInputs() const { return vertexInputs; }
-        [[nodiscard]] const std::vector<Shader::Define> &GetDefines() const { return defines; }
-        [[nodiscard]] RhiRenderPipeline::Mode GetMode() const { return mode; }
-        [[nodiscard]] RhiRenderPipeline::Depth GetDepth() const { return depth; }
-        [[nodiscard]] VkPrimitiveTopology GetTopology() const { return topology; }
-        [[nodiscard]] VkPolygonMode GetPolygonMode() const { return polygonMode; }
-        [[nodiscard]] VkCullModeFlags GetCullMode() const { return cullMode; }
-        [[nodiscard]] VkFrontFace GetFrontFace() const { return frontFace; }
-        [[nodiscard]] bool GetPushDescriptors() const { return pushDescriptors; }
-        [[nodiscard]] const std::vector<VkDescriptorSetLayout> &GetAdditionalLayouts() const
-        {
-            return additionalLayouts;
-        }
-        [[nodiscard]] uint32_t GetPatchControlPoints() const { return patchControlPoints; }
-        [[nodiscard]] RhiRenderPipeline::Blend GetBlend() const { return blend; }
-        [[nodiscard]] const std::vector<VkPipelineColorBlendAttachmentState> &GetBlendStates() const
-        {
-            return blendStates;
-        }
-
-    private:
-        std::filesystem::path shaderPath;
-        std::vector<Shader::VertexInput> vertexInputs;
-        std::vector<Shader::Define> defines;
-
-        RhiRenderPipeline::Mode mode;
-        RhiRenderPipeline::Depth depth;
-        VkPrimitiveTopology topology;
-        VkPolygonMode polygonMode;
-        VkCullModeFlags cullMode;
-        VkFrontFace frontFace;
-        bool pushDescriptors;
-        std::vector<VkDescriptorSetLayout> additionalLayouts;
-        RhiRenderPipeline::Blend blend;
-        std::vector<VkPipelineColorBlendAttachmentState> blendStates;
-        uint32_t patchControlPoints;
+        Desc desc_;
+        RenderTargetFormats targets_;
+        std::shared_ptr<Shader> shader_;
+        bool hasTessellation_ = false;
+        bool hasGeometry_     = false;
     };
 } // namespace SF::Engine

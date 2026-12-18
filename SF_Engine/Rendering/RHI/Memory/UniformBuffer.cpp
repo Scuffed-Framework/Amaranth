@@ -1,58 +1,48 @@
 #include "UniformBuffer.hpp"
-#include <algorithm>
-#include <ranges>
-#include <Rendering/RenderSystem.hpp>
+
+#include <cstring>
+
+#include <Engine/Log/Log.hpp>
 
 namespace SF::Engine
 {
-    UniformBuffer::UniformBuffer(VkDeviceSize size, std::span<const std::byte> data)
-        : Buffer(size, VK_BUFFER_USAGE_UNIFORM_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-                 VMA_MEMORY_USAGE_AUTO,
-                 VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                     VMA_ALLOCATION_CREATE_MAPPED_BIT,
-                 data)
+    UniformBuffer::UniformBuffer(uint64_t size, std::span<const std::byte> data) :
+        Buffer(size, RHI::BufferUsageFlags::Uniform | RHI::BufferUsageFlags::TransferDst, RHI::MemoryUsage::Dynamic,
+               data)
     {
     }
 
-    void UniformBuffer::Update(std::span<const std::byte> newData)
+    void UniformBuffer::Update(std::span<const std::byte> newData, uint64_t offset)
     {
-        void *data;
-        MapMemory(&data);
-        std::ranges::copy(newData, static_cast<std::byte *>(data));
-        UnmapMemory();
+        if (newData.empty())
+            return;
+
+        if (!mapped_) // not host-visible on this device: staged copy
+        {
+            Upload(newData, offset);
+            return;
+        }
+
+        if (offset + newData.size() > size_)
+        {
+            Log::Error("UniformBuffer::Update: {} bytes at offset {} exceed buffer size {}", newData.size(), offset,
+                       size_);
+            return;
+        }
+
+        std::memcpy(mapped_ + offset, newData.data(), newData.size());
+        FlushMemory(offset, newData.size());
     }
 
-    WriteDescriptorSetInformation UniformBuffer::GetWriteDescriptor(
-        uint32_t binding, VkDescriptorType descriptorType,
-        const std::optional<OffsetSize> &offsetSize) const
+    RHI::BindGroupEntry UniformBuffer::GetBindEntry(uint32_t binding, uint64_t offset, uint64_t range,
+                                                    RHI::DescriptorType type) const
     {
-        VkDescriptorBufferInfo bufferInfo = {.buffer = buffer_,
-                                             .offset = offsetSize ? offsetSize->GetOffset() : 0,
-                                             .range = offsetSize ? offsetSize->GetSize() : size_};
-
-        VkWriteDescriptorSet descriptorWrite = {
-            .sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET,
-            .pNext = nullptr,
-            .dstSet = VK_NULL_HANDLE, // Will be set in the descriptor handler
-            .dstBinding = binding,
-            .dstArrayElement = 0,
-            .descriptorCount = 1,
-            .descriptorType = descriptorType,
-            .pImageInfo = nullptr,
-            .pBufferInfo = nullptr, // Set later by descriptor handler
-            .pTexelBufferView = nullptr};
-
-        return {descriptorWrite, bufferInfo};
+        RHI::BindGroupEntry e;
+        e.binding = binding;
+        e.type    = type;
+        e.buffer  = buffer_;
+        e.offset  = offset;
+        e.range   = range;
+        return e;
     }
-
-    VkDescriptorSetLayoutBinding UniformBuffer::GetDescriptorSetLayout(
-        uint32_t binding, VkDescriptorType descriptorType, VkShaderStageFlags stage,
-        [[maybe_unused]] uint32_t count)
-    {
-        return VkDescriptorSetLayoutBinding{.binding = binding,
-                                            .descriptorType = descriptorType,
-                                            .descriptorCount = 1,
-                                            .stageFlags = stage,
-                                            .pImmutableSamplers = nullptr};
-    }
-}
+} // namespace SF::Engine

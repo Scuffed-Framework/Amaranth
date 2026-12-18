@@ -1,7 +1,6 @@
 #include "Application.hpp"
 #include <Engine/Engine.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
-#include <Rendering/RHI/Viewport/Viewport.hpp>
 #include <Rendering/RenderSystem.hpp>
 #include <Scene/SceneManager.hpp>
 
@@ -110,30 +109,7 @@ namespace SF::Engine
         window->SetResizable(true);
         window->SetTitleColor(SF::Engine::Color());
 
-        // TODO: viewports are editor-ish; once the game side exists, move this block into
-        // EditorApplication::OnInit so plain games don't get an ImGui viewport.
-        viewports.push_back(std::make_unique<SceneViewport>(UVec2{800, 600}));
-
-        // stupid shit
-        renderer->OnRecordViewports().Add(
-                [this](const CommandBuffer &cmd, std::size_t frameIndex)
-                {
-                    for (const auto &vp: viewports)
-                    {
-                        vp->Tick(frameIndex);
-                        vp->PrepareForRender(cmd);
-                        vp->BeginRendering(cmd);
-                        // scene draws for this viewport go here
-
-                        vp->EndRendering(cmd);
-                        vp->PrepareForSample(cmd);
-                    }
-                });
-
-        // Capture the raw viewport pointer, not a reference into the vector (it dangles if viewports grows).
-        for (auto &vp: viewports)
-            reg = UIRegistry::Get().Register([p = vp.get()] { DrawViewport(p); });
-
+        // viewports go into EditorApplication::OnInit so plain games don't get an ImGui viewport.
         return InitializationReturn::Success;
     }
 
@@ -187,8 +163,8 @@ namespace SF::Engine
     {
         void DrainGpu()
         {
-            if (auto *rs = RenderSystem::Get(); rs && rs->GetLogicalDevice())
-                vkDeviceWaitIdle(*rs->GetLogicalDevice());
+            if (const auto *rs = RenderSystem::Get(); rs && rs->GetLogicalDevice())
+                rs->GetLogicalDevice()->WaitIdle();
         }
     } // namespace
 

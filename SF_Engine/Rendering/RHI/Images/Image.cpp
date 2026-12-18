@@ -1,628 +1,297 @@
 #include "Image.hpp"
 
-#include <cstring>
+#include <algorithm>
+#include <bit>
+#include <stdexcept>
+#include <string>
 
 #include <Engine/Engine.hpp>
-#include <Rendering/RHI/Memory/Buffer.hpp>
-#include <Rendering/RenderSystem.hpp>
-#define VMA_IMPLEMENTATION
-#include "vk_mem_alloc.h"
+#include <Rendering/RHI/ImGuiBridge.hpp>
+#include <Rendering/RHI/LayoutUtil.hpp>
 
 namespace SF::Engine
 {
-    constexpr static float ANISOTROPY = 16.0f;
-
-    Image::Image(VkFilter filter, VkSamplerAddressMode addressMode, VkSampleCountFlagBits samples, VkImageLayout layout,
-                 VkImageUsageFlags usage, VkFormat format, uint32_t mipLevels, uint32_t arrayLayers,
-                 const UVec3 &extent) :
-        extent(extent), samples(samples), usage(usage), format(format), mipLevels(mipLevels), arrayLayers(arrayLayers),
-        filter(filter), addressMode(addressMode), layout(layout)
+    namespace
     {
-    }
+        constexpr float kMaxAnisotropy = 16.0f;
 
-    Image::~Image()
-    {
-        auto logicalDevice = RenderSystem::Get()->GetLogicalDevice();
-        auto alloc         = RenderSystem::Get()->GetAllocator();
+        constexpr RHI::ImageUsageFlags kAlwaysUsage1d =
+                RHI::ImageUsageFlags::TransferSrc | RHI::ImageUsageFlags::TransferDst | RHI::ImageUsageFlags::Sampled;
 
-        vkDestroyImageView(*logicalDevice, view, nullptr);
-        vkDestroySampler(*logicalDevice, sampler, nullptr);
-        vmaDestroyImage(*alloc, image, allocation); // frees image + memory together
-    }
-
-    WriteDescriptorSetInformation Image::GetWriteDescriptor(uint32_t binding, VkDescriptorType descriptorType,
-                                                            const std::optional<OffsetSize> &) const
-    {
-        VkDescriptorImageInfo imageInfo = {};
-        imageInfo.sampler               = sampler;
-        imageInfo.imageView             = view;
-        imageInfo.imageLayout           = layout;
-
-        VkWriteDescriptorSet descriptorWrite = {};
-        descriptorWrite.sType                = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        descriptorWrite.dstSet               = VK_NULL_HANDLE; // Will be set in the descriptor handler.
-        descriptorWrite.dstBinding           = binding;
-        descriptorWrite.dstArrayElement      = 0;
-        descriptorWrite.descriptorCount      = 1;
-        descriptorWrite.descriptorType       = descriptorType;
-        // descriptorWrite.pImageInfo = &imageInfo;
-        return {descriptorWrite, imageInfo};
-    }
-
-    VkDescriptorSetLayoutBinding Image::GetDescriptorSetLayout(uint32_t binding, VkDescriptorType descriptorType,
-                                                               VkShaderStageFlags stage, uint32_t count)
-    {
-        VkDescriptorSetLayoutBinding descriptorSetLayoutBinding = {};
-        descriptorSetLayoutBinding.binding                      = binding;
-        descriptorSetLayoutBinding.descriptorType               = descriptorType;
-        descriptorSetLayoutBinding.descriptorCount              = count;
-        descriptorSetLayoutBinding.stageFlags                   = stage;
-        descriptorSetLayoutBinding.pImmutableSamplers           = nullptr;
-
-        return descriptorSetLayoutBinding;
-    }
-
-    std::unique_ptr<Bitmap> Image::GetBitmap(uint32_t mipLevel, uint32_t arrayLayer) const
-    {
-        auto logicalDevice  = RenderSystem::Get()->GetLogicalDevice();
-        VmaAllocator *alloc = RenderSystem::Get()->GetAllocator();
-
-        UVec2 size(static_cast<int32_t>(extent.x >> mipLevel), static_cast<int32_t>(extent.y >> mipLevel));
-
-        VkImage dstImage            = VK_NULL_HANDLE;
-        VmaAllocation dstAllocation = VK_NULL_HANDLE;
-        CopyImage(image, dstImage, dstAllocation, format, {size.x, size.y, 1}, layout, mipLevel, arrayLayer);
-
-        VkImageSubresource dstImageSubresource = {};
-        dstImageSubresource.aspectMask         = VK_IMAGE_ASPECT_COLOR_BIT;
-        dstImageSubresource.mipLevel           = 0;
-        dstImageSubresource.arrayLayer         = 0;
-
-        VkSubresourceLayout dstSubresourceLayout;
-        vkGetImageSubresourceLayout(*logicalDevice, dstImage, &dstImageSubresource, &dstSubresourceLayout);
-
-        // CopyImage always creates the destination as R8G8B8A8_UNORM.
-        constexpr size_t bytesPerPixel = 4;
-        const size_t rowBytes          = static_cast<size_t>(size.x) * bytesPerPixel;
-        auto pixels                    = std::make_unique<uint8_t[]>(rowBytes * size.y);
-
-        void *mapped = nullptr;
-        RenderSystem::CheckVkResult(vmaMapMemory(*alloc, dstAllocation, &mapped));
-        const auto *src = static_cast<const uint8_t *>(mapped) + dstSubresourceLayout.offset;
-        for (uint32_t y = 0; y < size.y; ++y)
-            std::memcpy(pixels.get() + y * rowBytes, src + y * dstSubresourceLayout.rowPitch, rowBytes);
-        vmaUnmapMemory(*alloc, dstAllocation);
-
-        vmaDestroyImage(*alloc, dstImage, dstAllocation);
-
-        return std::make_unique<Bitmap>(std::move(pixels), size);
-    }
-
-    uint32_t Image::GetMipLevels(const UVec3 &extent)
-    {
-        return static_cast<uint32_t>(std::floor(std::log2(std::max(extent.x, std::max(extent.y, extent.z)))) + 1);
-    }
-
-    VkFormat Image::FindSupportedFormat(const std::vector<VkFormat> &candidates, VkImageTiling tiling,
-                                        VkFormatFeatureFlags features)
-    {
-        auto physicalDevice = RenderSystem::Get()->GetPhysicalDevice();
-
-        for (const auto &format: candidates)
+        [[noreturn]] void Fail(const char *what, RHI::Result r)
         {
-            VkFormatProperties props;
-            vkGetPhysicalDeviceFormatProperties(&*physicalDevice->GetPhysicalDevice(), format, &props);
-
-            if (tiling == VK_IMAGE_TILING_LINEAR && (props.linearTilingFeatures & features) == features)
-                return format;
-            if (tiling == VK_IMAGE_TILING_OPTIMAL && (props.optimalTilingFeatures & features) == features)
-                return format;
+            throw std::runtime_error(std::string(what) + ": " + RHI::ToString(r));
         }
 
-        return VK_FORMAT_UNDEFINED;
-    }
-
-    bool Image::HasDepth(VkFormat format)
-    {
-        static const std::vector<VkFormat> DEPTH_FORMATS = {VK_FORMAT_D16_UNORM,         VK_FORMAT_X8_D24_UNORM_PACK32,
-                                                            VK_FORMAT_D32_SFLOAT,        VK_FORMAT_D16_UNORM_S8_UINT,
-                                                            VK_FORMAT_D24_UNORM_S8_UINT, VK_FORMAT_D32_SFLOAT_S8_UINT};
-        return std::ranges::find(DEPTH_FORMATS, format) != std::end(DEPTH_FORMATS);
-    }
-
-    bool Image::HasStencil(VkFormat format)
-    {
-        static const std::vector<VkFormat> STENCIL_FORMATS = {VK_FORMAT_S8_UINT, VK_FORMAT_D16_UNORM_S8_UINT,
-                                                              VK_FORMAT_D24_UNORM_S8_UINT,
-                                                              VK_FORMAT_D32_SFLOAT_S8_UINT};
-        return std::ranges::find(STENCIL_FORMATS, format) != std::end(STENCIL_FORMATS);
-    }
-
-    void Image::CreateImage(VkImage &image, VmaAllocation &allocation, const UVec3 &extent, VkFormat format,
-                            VkSampleCountFlagBits samples, VkImageTiling tiling, VkImageUsageFlags usage,
-                            VkMemoryPropertyFlags properties, uint32_t mipLevels, uint32_t arrayLayers,
-                            VkImageType type)
-    {
-        auto allocator = RenderSystem::Get()->GetAllocator();
-
-        VkImageCreateInfo imageCreateInfo = {};
-        imageCreateInfo.sType             = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO;
-        imageCreateInfo.flags             = arrayLayers == 6 ? VK_IMAGE_CREATE_CUBE_COMPATIBLE_BIT : 0;
-        imageCreateInfo.imageType         = type;
-        imageCreateInfo.format            = format;
-        imageCreateInfo.extent            = VkExtent3D(extent.x, extent.y, extent.z);
-        imageCreateInfo.mipLevels         = mipLevels;
-        imageCreateInfo.arrayLayers       = arrayLayers;
-        imageCreateInfo.samples           = samples;
-        imageCreateInfo.tiling            = tiling;
-        imageCreateInfo.usage             = usage;
-        imageCreateInfo.sharingMode       = VK_SHARING_MODE_EXCLUSIVE;
-        imageCreateInfo.initialLayout     = VK_IMAGE_LAYOUT_UNDEFINED;
-
-        VmaAllocationCreateInfo allocCreateInfo = {};
-        // properties contains VkMemoryPropertyFlags (e.g. VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT).
-        // Set both usage hint and required flags so VMA picks the right heap.
-        allocCreateInfo.usage         = VMA_MEMORY_USAGE_AUTO;
-        allocCreateInfo.requiredFlags = properties;
-
-        VmaAllocationInfo allocInfo = {};
-        VkResult result =
-                vmaCreateImage(*allocator, &imageCreateInfo, &allocCreateInfo, &image, &allocation, &allocInfo);
-        RenderSystem::CheckVkResult(result);
-        if (image == VK_NULL_HANDLE)
-            throw std::runtime_error("vmaCreateImage succeeded but image handle is null");
-    }
-
-    void Image::CreateImageSampler(VkSampler &sampler, VkFilter filter, VkSamplerAddressMode addressMode,
-                                   bool anisotropic, uint32_t mipLevels)
-    {
-        auto physicalDevice = RenderSystem::Get()->GetPhysicalDevice();
-        auto logicalDevice  = RenderSystem::Get()->GetLogicalDevice();
-
-        VkSamplerCreateInfo samplerCreateInfo = {};
-        samplerCreateInfo.sType               = VK_STRUCTURE_TYPE_SAMPLER_CREATE_INFO;
-        samplerCreateInfo.magFilter           = filter;
-        samplerCreateInfo.minFilter           = filter;
-        samplerCreateInfo.mipmapMode          = VK_SAMPLER_MIPMAP_MODE_LINEAR;
-        samplerCreateInfo.addressModeU        = addressMode;
-        samplerCreateInfo.addressModeV        = addressMode;
-        samplerCreateInfo.addressModeW        = addressMode;
-        samplerCreateInfo.mipLodBias          = 0.0f;
-        samplerCreateInfo.anisotropyEnable    = static_cast<VkBool32>(anisotropic);
-        samplerCreateInfo.maxAnisotropy =
-                (anisotropic && logicalDevice->GetEnabledFeatures().samplerAnisotropy)
-                        ? std::min(ANISOTROPY, physicalDevice->GetProperties().limits.maxSamplerAnisotropy)
-                        : 1.0f;
-        // samplerCreateInfo.compareEnable = VK_FALSE;
-        // samplerCreateInfo.compareOp = VK_COMPARE_OP_ALWAYS;
-        samplerCreateInfo.minLod                  = 0.0f;
-        samplerCreateInfo.maxLod                  = static_cast<float>(mipLevels);
-        samplerCreateInfo.borderColor             = VK_BORDER_COLOR_FLOAT_OPAQUE_WHITE;
-        samplerCreateInfo.unnormalizedCoordinates = VK_FALSE;
-        RenderSystem::CheckVkResult(vkCreateSampler(*logicalDevice, &samplerCreateInfo, nullptr, &sampler));
-    }
-
-    void Image::CreateImageView(const VkImage &image, VkImageView &imageView, VkImageViewType type, VkFormat format,
-                                VkImageAspectFlags imageAspect, uint32_t mipLevels, uint32_t baseMipLevel,
-                                uint32_t layerCount, uint32_t baseArrayLayer)
-    {
-        auto logicalDevice = RenderSystem::Get()->GetLogicalDevice();
-
-        VkImageViewCreateInfo imageViewCreateInfo = {};
-        imageViewCreateInfo.sType                 = VK_STRUCTURE_TYPE_IMAGE_VIEW_CREATE_INFO;
-        imageViewCreateInfo.image                 = image;
-        imageViewCreateInfo.viewType              = type;
-        imageViewCreateInfo.format                = format;
-        imageViewCreateInfo.components = {VK_COMPONENT_SWIZZLE_R, VK_COMPONENT_SWIZZLE_G, VK_COMPONENT_SWIZZLE_B,
-                                          VK_COMPONENT_SWIZZLE_A};
-        imageViewCreateInfo.subresourceRange.aspectMask     = imageAspect;
-        imageViewCreateInfo.subresourceRange.baseMipLevel   = baseMipLevel;
-        imageViewCreateInfo.subresourceRange.levelCount     = mipLevels;
-        imageViewCreateInfo.subresourceRange.baseArrayLayer = baseArrayLayer;
-        imageViewCreateInfo.subresourceRange.layerCount     = layerCount;
-        RenderSystem::CheckVkResult(vkCreateImageView(*logicalDevice, &imageViewCreateInfo, nullptr, &imageView));
-    }
-
-    void Image::CreateMipmaps(const VkImage &image, const UVec3 &extent, VkFormat format, VkImageLayout dstImageLayout,
-                              uint32_t mipLevels, uint32_t baseArrayLayer, uint32_t layerCount)
-    {
-        auto physicalDevice = RenderSystem::Get()->GetPhysicalDevice();
-
-        // Get device properites for the requested Image format.
-        VkFormatProperties formatProperties;
-        vkGetPhysicalDeviceFormatProperties(&*physicalDevice->GetPhysicalDevice(), format, &formatProperties);
-
-        // Mip-chain generation requires support for blit source and destination
-        assert(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT);
-        assert(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT);
-
-        CommandBuffer commandBuffer(true); // must begin before recording
-
-        for (uint32_t i = 1; i < mipLevels; i++)
+        /// Bytes needed for `layers` tightly packed layers of an extent in `format`, or 0 when unknown (compressed).
+        uint64_t ExpectedBytes(const Ui32Vec3 &extent, RHI::ImageFormat format, uint32_t layers)
         {
-            VkImageMemoryBarrier barrier0            = {};
-            barrier0.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            barrier0.srcAccessMask                   = VK_ACCESS_TRANSFER_WRITE_BIT;
-            barrier0.dstAccessMask                   = VK_ACCESS_TRANSFER_READ_BIT;
-            barrier0.oldLayout                       = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            barrier0.newLayout                       = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            barrier0.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-            barrier0.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-            barrier0.image                           = image;
-            barrier0.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            barrier0.subresourceRange.baseMipLevel   = i - 1;
-            barrier0.subresourceRange.levelCount     = 1;
-            barrier0.subresourceRange.baseArrayLayer = baseArrayLayer;
-            barrier0.subresourceRange.layerCount     = layerCount;
-            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT, 0, 0,
-                                 nullptr, 0, nullptr, 1, &barrier0);
-
-            VkImageBlit imageBlit                   = {};
-            imageBlit.srcOffsets[1]                 = {.x = static_cast<int32_t>(extent.x >> (i - 1)),
-                                                       .y = static_cast<int32_t>(extent.y >> (i - 1)),
-                                                       .z = 1};
-            imageBlit.srcSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            imageBlit.srcSubresource.mipLevel       = i - 1;
-            imageBlit.srcSubresource.baseArrayLayer = baseArrayLayer;
-            imageBlit.srcSubresource.layerCount     = layerCount;
-            imageBlit.dstOffsets[1]                 = {
-                    .x = static_cast<int32_t>(extent.x >> i), .y = static_cast<int32_t>(extent.y >> i), .z = 1};
-            imageBlit.dstSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            imageBlit.dstSubresource.mipLevel       = i;
-            imageBlit.dstSubresource.baseArrayLayer = baseArrayLayer;
-            imageBlit.dstSubresource.layerCount     = layerCount;
-            vkCmdBlitImage(commandBuffer, image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, image,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageBlit, VK_FILTER_LINEAR);
-
-            VkImageMemoryBarrier barrier1            = {};
-            barrier1.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-            barrier1.srcAccessMask                   = VK_ACCESS_TRANSFER_READ_BIT;
-            barrier1.dstAccessMask                   = VK_ACCESS_SHADER_READ_BIT;
-            barrier1.oldLayout                       = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            barrier1.newLayout                       = dstImageLayout;
-            barrier1.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-            barrier1.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-            barrier1.image                           = image;
-            barrier1.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            barrier1.subresourceRange.baseMipLevel   = i - 1;
-            barrier1.subresourceRange.levelCount     = 1;
-            barrier1.subresourceRange.baseArrayLayer = baseArrayLayer;
-            barrier1.subresourceRange.layerCount     = layerCount;
-            vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                 0, 0, nullptr, 0, nullptr, 1, &barrier1);
+            if (RHI::IsCompressedFormat(format))
+                return 0;
+            return static_cast<uint64_t>(extent.x) * extent.y * extent.z * RHI::FormatBytesPerPixel(format) * layers;
         }
+    } // namespace
 
-        VkImageMemoryBarrier barrier            = {};
-        barrier.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        barrier.srcAccessMask                   = VK_ACCESS_TRANSFER_WRITE_BIT;
-        barrier.dstAccessMask                   = VK_ACCESS_SHADER_READ_BIT;
-        barrier.oldLayout                       = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-        barrier.newLayout                       = dstImageLayout;
-        barrier.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-        barrier.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-        barrier.image                           = image;
-        barrier.subresourceRange.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-        barrier.subresourceRange.baseMipLevel   = mipLevels - 1;
-        barrier.subresourceRange.levelCount     = 1;
-        barrier.subresourceRange.baseArrayLayer = baseArrayLayer;
-        barrier.subresourceRange.layerCount     = layerCount;
-        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, 0, 0,
-                             nullptr, 0, nullptr, 1, &barrier);
-
-        commandBuffer.SubmitIdle();
-    }
-
-    void Image::TransitionImageLayout(const VkImage &image, VkImageLayout srcImageLayout, VkImageLayout dstImageLayout,
-                                      VkImageAspectFlags imageAspect, uint32_t mipLevels, uint32_t baseMipLevel,
-                                      uint32_t layerCount, uint32_t baseArrayLayer)
+    // ================================================================ lifetime
+    Image::Image(const RHI::ImageDesc &desc, RHI::ImageFilter filter, RHI::SamplerAddressMode addressMode,
+                 RHI::ImageLayout layout) : description(desc), filter(filter), addressMode(addressMode), layout(layout)
     {
-        CommandBuffer commandBuffer(true); // must begin before recording
-        VkPipelineStageFlags srcStage = VK_PIPELINE_STAGE_ALL_COMMANDS_BIT;
+        description.extent.z    = std::max(1u, description.extent.z);
+        description.samples     = std::max(1u, description.samples);
+        description.mipLevels   = std::max(1u, description.mipLevels);
+        description.arrayLayers = std::max(1u, description.arrayLayers);
+        if (description.components == 0 && description.format != RHI::ImageFormat::Undefined &&
+            !RHI::IsCompressedFormat(description.format))
+            description.components = RHI::FormatBytesPerPixel(description.format);
 
-        VkImageMemoryBarrier imageMemoryBarrier            = {};
-        imageMemoryBarrier.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        imageMemoryBarrier.oldLayout                       = srcImageLayout;
-        imageMemoryBarrier.newLayout                       = dstImageLayout;
-        imageMemoryBarrier.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-        imageMemoryBarrier.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-        imageMemoryBarrier.image                           = image;
-        imageMemoryBarrier.subresourceRange.aspectMask     = imageAspect;
-        imageMemoryBarrier.subresourceRange.baseMipLevel   = baseMipLevel;
-        imageMemoryBarrier.subresourceRange.levelCount     = mipLevels;
-        imageMemoryBarrier.subresourceRange.baseArrayLayer = baseArrayLayer;
-        imageMemoryBarrier.subresourceRange.layerCount     = layerCount;
+        if (description.extent.x == 0 || description.extent.y == 0)
+            return; // empty image: no GPU resources
 
-        // Source access mask controls actions that have to be finished on the old layout before it
-        // will be transitioned to the new layout.
-        switch (srcImageLayout)
+        try
         {
-            case VK_IMAGE_LAYOUT_UNDEFINED:
-                imageMemoryBarrier.srcAccessMask = 0;
-                break;
-            case VK_IMAGE_LAYOUT_PREINITIALIZED:
-                imageMemoryBarrier.srcAccessMask = VK_ACCESS_HOST_WRITE_BIT;
-                srcStage |= VK_PIPELINE_STAGE_HOST_BIT; // HOST_WRITE is only valid with the host stage
-                break;
-            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-                imageMemoryBarrier.srcAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
-                imageMemoryBarrier.srcAccessMask = VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-                imageMemoryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
-                imageMemoryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-                imageMemoryBarrier.srcAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_GENERAL:
-                // todo: remove dstaccessmask here
-                imageMemoryBarrier.dstAccessMask = VK_ACCESS_SHADER_WRITE_BIT | VK_ACCESS_SHADER_READ_BIT;
-                imageMemoryBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-                break;
-            default:
-                // throw std::runtime_error("Unsupported image layout transition source");
-                break;
+            CreateGpuResources();
+            InitializeLayout();
+        } catch (...)
+        {
+            ReleaseGpuResources(); // the destructor does not run when a constructor throws
+            throw;
         }
+    }
 
-        // Destination access mask controls the dependency for the new image layout.
-        switch (dstImageLayout)
+    Image::~Image() { ReleaseGpuResources(); }
+
+    void Image::ReleaseGpuResources()
+    {
+        // Destruction is deferred inside the device, so frames still in flight keep working. The renderer clears the
+        // main device before destroying it, which makes static-lifetime images safe at shutdown.
+        if (RHI::HasMainDevice())
         {
-            case VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL:
-                imageMemoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL:
-                imageMemoryBarrier.dstAccessMask = VK_ACCESS_TRANSFER_READ_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL:
-                imageMemoryBarrier.dstAccessMask = VK_ACCESS_COLOR_ATTACHMENT_WRITE_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_DEPTH_STENCIL_ATTACHMENT_OPTIMAL:
-                imageMemoryBarrier.dstAccessMask =
-                        imageMemoryBarrier.dstAccessMask | VK_ACCESS_DEPTH_STENCIL_ATTACHMENT_WRITE_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL:
-                if (imageMemoryBarrier.srcAccessMask == 0)
-                    imageMemoryBarrier.srcAccessMask = VK_ACCESS_TRANSFER_WRITE_BIT;
-
-                imageMemoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-                break;
-            case VK_IMAGE_LAYOUT_GENERAL:
-                imageMemoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT;
-                break;
-            default:
-                // throw std::runtime_error("Unsupported image layout transition destination");
-                break;
+            RHI::Device &dev = RHI::MainDevice();
+            if (view)
+                dev.Destroy(view);
+            if (sampler)
+                dev.Destroy(sampler);
+            if (image)
+                dev.Destroy(image);
         }
-
-        vkCmdPipelineBarrier(commandBuffer, srcStage, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0, 0, nullptr, 0, nullptr, 1,
-                             &imageMemoryBarrier);
-
-        commandBuffer.SubmitIdle();
+        view    = {};
+        sampler = {};
+        image   = {};
     }
 
-    void Image::InsertImageMemoryBarrier(const CommandBuffer &commandBuffer, const VkImage &image,
-                                         VkAccessFlags srcAccessMask, VkAccessFlags dstAccessMask,
-                                         VkImageLayout oldImageLayout, VkImageLayout newImageLayout,
-                                         VkPipelineStageFlags srcStageMask, VkPipelineStageFlags dstStageMask,
-                                         VkImageAspectFlags imageAspect, uint32_t mipLevels, uint32_t baseMipLevel,
-                                         uint32_t layerCount, uint32_t baseArrayLayer)
+    void Image::CreateGpuResources()
     {
-        VkImageMemoryBarrier imageMemoryBarrier            = {};
-        imageMemoryBarrier.sType                           = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER;
-        imageMemoryBarrier.srcAccessMask                   = srcAccessMask;
-        imageMemoryBarrier.dstAccessMask                   = dstAccessMask;
-        imageMemoryBarrier.oldLayout                       = oldImageLayout;
-        imageMemoryBarrier.newLayout                       = newImageLayout;
-        imageMemoryBarrier.srcQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-        imageMemoryBarrier.dstQueueFamilyIndex             = VK_QUEUE_FAMILY_IGNORED;
-        imageMemoryBarrier.image                           = image;
-        imageMemoryBarrier.subresourceRange.aspectMask     = imageAspect;
-        imageMemoryBarrier.subresourceRange.baseMipLevel   = baseMipLevel;
-        imageMemoryBarrier.subresourceRange.levelCount     = mipLevels;
-        imageMemoryBarrier.subresourceRange.baseArrayLayer = baseArrayLayer;
-        imageMemoryBarrier.subresourceRange.layerCount     = layerCount;
-        vkCmdPipelineBarrier(commandBuffer, srcStageMask, dstStageMask, 0, 0, nullptr, 0, nullptr, 1,
-                             &imageMemoryBarrier);
+        RHI::Device &dev = RHI::MainDevice();
+
+        auto img = dev.CreateImage(description);
+        if (!img)
+            Fail("Image creation failed", img.error());
+        image = *img;
+
+        RHI::SamplerDesc sd;
+        sd.magFilter = filter;
+        sd.minFilter = filter;
+        sd.mipmap    = RHI::MipmapMode::Linear;
+        sd.u = sd.v = sd.w = addressMode;
+        sd.maxAnisotropy   = description.anisotropic ? kMaxAnisotropy : 1.0f; // the device clamps to its limit
+        sd.minLod          = 0.0f;
+        sd.maxLod          = static_cast<float>(description.mipLevels);
+        sd.border          = RHI::BorderColor::OpaqueWhite;
+        auto smp           = dev.CreateSampler(sd);
+        if (!smp)
+            Fail("Sampler creation failed", smp.error());
+        sampler = *smp;
+
+        RHI::ImageViewDesc vd;
+        vd.image = image;
+        auto v   = dev.CreateImageView(vd);
+        if (!v)
+            Fail("Image view creation failed", v.error());
+        view = *v;
     }
 
-    void Image::CopyBufferToImage(const VkBuffer &buffer, const VkImage &image, const UVec3 &extent,
-                                  uint32_t layerCount, uint32_t baseArrayLayer)
+    void Image::InitializeLayout() const
     {
-        CommandBuffer commandBuffer(true); // must begin before recording
-
-        VkBufferImageCopy region               = {};
-        region.bufferOffset                    = 0;
-        region.bufferRowLength                 = 0;
-        region.bufferImageHeight               = 0;
-        region.imageSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-        region.imageSubresource.mipLevel       = 0;
-        region.imageSubresource.baseArrayLayer = baseArrayLayer;
-        region.imageSubresource.layerCount     = layerCount;
-        region.imageOffset                     = {0, 0, 0};
-        region.imageExtent                     = VkExtent3D{extent.x, extent.y, extent.z};
-        vkCmdCopyBufferToImage(commandBuffer, buffer, image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &region);
-
-        commandBuffer.SubmitIdle();
+        if (!image || layout == RHI::ImageLayout::Undefined)
+            return;
+        TransitionImageLayout(image, RHI::ImageLayout::Undefined, layout, description.mipLevels, 0,
+                              description.arrayLayers, 0);
     }
 
-    bool Image::CopyImage(const VkImage &srcImage, VkImage &dstImage, VmaAllocation &alloc, VkFormat srcFormat,
-                          const UVec3 &extent, VkImageLayout srcImageLayout, uint32_t mipLevel, uint32_t arrayLayer)
+    void Image::GenerateTexId() { imguiTexId = RHI::ImGuiBridge::Add(sampler, view, layout); }
+
+    // ================================================================ upload
+    void Image::UploadAndFinalize(std::span<const std::byte> texels, uint32_t layerCount, uint32_t baseLayer)
     {
-        auto physicalDevice = RenderSystem::Get()->GetPhysicalDevice();
-        auto surface        = RenderSystem::Get()->GetSurface(0);
+        if (!image)
+            return;
+        RHI::Device &dev = RHI::MainDevice();
 
-        // Checks blit swapchain support.
-        auto supportsBlit = true;
-        VkFormatProperties formatProperties;
-
-        // Check if the device supports blitting from optimal images (the swapchain images are in
-        // optimal format).
-        vkGetPhysicalDeviceFormatProperties(&*physicalDevice->GetPhysicalDevice(), surface->GetFormat().format,
-                                            &formatProperties);
-
-        if (!(formatProperties.optimalTilingFeatures & VK_FORMAT_FEATURE_BLIT_SRC_BIT))
+        const Ui32Vec3 &size = description.extent;
+        if (const uint64_t need = ExpectedBytes(size, description.format, layerCount); need && texels.size() < need)
         {
-            Log::Warning("Device does not support blitting from optimal tiled images, using copy instead of "
-                         "blit!\n");
-            supportsBlit = false;
-        }
-
-        // Check if the device supports blitting to linear images.
-        vkGetPhysicalDeviceFormatProperties(&*physicalDevice->GetPhysicalDevice(), srcFormat, &formatProperties);
-
-        if (!(formatProperties.linearTilingFeatures & VK_FORMAT_FEATURE_BLIT_DST_BIT))
-        {
-            Log::Warning("Device does not support blitting to linear tiled images, using copy instead of "
-                         "blit!\n");
-            supportsBlit = false;
-        }
-
-        CreateImage(dstImage, alloc, extent, VK_FORMAT_R8G8B8A8_UNORM, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_TILING_LINEAR,
-                    VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT,
-                    VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 1, 1, VK_IMAGE_TYPE_2D);
-
-        // Do the actual blit from the swapchain image to our host visible destination image.
-        CommandBuffer commandBuffer(true); // must begin before recording
-
-        // Transition destination image to transfer destination layout.
-        InsertImageMemoryBarrier(commandBuffer, dstImage, 0, VK_ACCESS_TRANSFER_WRITE_BIT, VK_IMAGE_LAYOUT_UNDEFINED,
-                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-
-        // Transition image from previous usage to transfer source layout
-        InsertImageMemoryBarrier(commandBuffer, srcImage, VK_ACCESS_MEMORY_READ_BIT, VK_ACCESS_TRANSFER_READ_BIT,
-                                 srcImageLayout, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, mipLevel, 1, arrayLayer);
-
-        // If source and destination support blit we'll blit as this also does automatic format
-        // conversion (e.g. from BGR to RGB).
-        if (supportsBlit)
-        {
-            // Define the region to blit (we will blit the whole swapchain image).
-            VkOffset3D blitSize = {static_cast<int32_t>(extent.x), static_cast<int32_t>(extent.y),
-                                   static_cast<int32_t>(extent.z)};
-
-            VkImageBlit imageBlitRegion                   = {};
-            imageBlitRegion.srcSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            imageBlitRegion.srcSubresource.mipLevel       = mipLevel;
-            imageBlitRegion.srcSubresource.baseArrayLayer = arrayLayer;
-            imageBlitRegion.srcSubresource.layerCount     = 1;
-            imageBlitRegion.srcOffsets[1]                 = blitSize;
-            imageBlitRegion.dstSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            imageBlitRegion.dstSubresource.mipLevel       = 0;
-            imageBlitRegion.dstSubresource.baseArrayLayer = 0;
-            imageBlitRegion.dstSubresource.layerCount     = 1;
-            imageBlitRegion.dstOffsets[1]                 = blitSize;
-            vkCmdBlitImage(commandBuffer, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstImage,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageBlitRegion, VK_FILTER_NEAREST);
-        } else
-        {
-            // Otherwise use image copy (requires us to manually flip components).
-            VkImageCopy imageCopyRegion                   = {};
-            imageCopyRegion.srcSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            imageCopyRegion.srcSubresource.mipLevel       = mipLevel;
-            imageCopyRegion.srcSubresource.baseArrayLayer = arrayLayer;
-            imageCopyRegion.srcSubresource.layerCount     = 1;
-            imageCopyRegion.dstSubresource.aspectMask     = VK_IMAGE_ASPECT_COLOR_BIT;
-            imageCopyRegion.dstSubresource.mipLevel       = 0;
-            imageCopyRegion.dstSubresource.baseArrayLayer = 0;
-            imageCopyRegion.dstSubresource.layerCount     = 1;
-            imageCopyRegion.extent                        = VkExtent3D{extent.x, extent.y, extent.z};
-            vkCmdCopyImage(commandBuffer, srcImage, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, dstImage,
-                           VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &imageCopyRegion);
-        }
-
-        // Transition destination image to general layout, which is the required layout for mapping
-        // the image memory later on.
-        InsertImageMemoryBarrier(commandBuffer, dstImage, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_MEMORY_READ_BIT,
-                                 VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, VK_IMAGE_LAYOUT_GENERAL,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-
-        // Transition back the image after the blit is done.
-        InsertImageMemoryBarrier(commandBuffer, srcImage, VK_ACCESS_TRANSFER_READ_BIT, VK_ACCESS_MEMORY_READ_BIT,
-                                 VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, srcImageLayout, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                 VK_PIPELINE_STAGE_TRANSFER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, mipLevel, 1, arrayLayer);
-
-        commandBuffer.SubmitIdle();
-
-        return supportsBlit;
-    }
-
-    void Image::Serialize(XMLNode &node) const
-    {
-        EnsureReflected();
-        node.SetAttribute("anisotropic", anisotropic);
-        node.SetAttribute("mipmap", mipmap);
-        XmlNodeWriter writer(node);
-        ::SF::Reflection::SerializeContext::Instance().Save(*this, writer);
-    }
-
-    void Image::Deserialize(const XMLNode &node)
-    {
-        EnsureReflected();
-        node.GetAttribute("anisotropic", anisotropic);
-        node.GetAttribute("mipmap", mipmap);
-        XmlNodeReader reader(node);
-        Reflection::SerializeContext::Instance().Load(*this, reader);
-    }
-
-    void BindStorageImage(DescriptorSet &ds, Image *img)
-    {
-        VkDescriptorImageInfo imgInfo{};
-        imgInfo.sampler     = img->GetSampler();
-        imgInfo.imageView   = img->GetView();
-        imgInfo.imageLayout = VK_IMAGE_LAYOUT_GENERAL;
-
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = ds.GetDescriptorSet();
-        w.dstBinding      = 0;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_IMAGE;
-        w.pImageInfo      = &imgInfo;
-        DescriptorSet::Update({w});
-    }
-
-    template<typename TImage>
-    void ImageAsset<TImage>::Save()
-    {
-        // Imported (source-backed) assets persist as a .meta sidecar next to the source image.
-        if (!assetPath.empty())
-        {
-            SaveMeta();
+            Log::Error("Image upload: {} bytes supplied but {} are required for {}x{}x{} x{} layers of {}",
+                       texels.size(), need, size.x, size.y, size.z, layerCount, RHI::ToString(description.format));
+            InitializeLayout(); // still leave the image in a defined state
             return;
         }
 
-        XMLModule *writer = XMLModule::Get();
-        writer->SetRootNode(RTTI_TypeName());
-        XMLNode root = writer->GetRootNode();
-        AssetBase::Serialize(root);
+        RHI::BufferImageCopy region;
+        region.bufferOffset = 0;
+        region.mip          = 0;
+        region.baseLayer    = baseLayer;
+        region.layerCount   = layerCount;
+        region.imageOffset  = {0, 0, 0};
+        region.imageExtent  = {size.x, size.y, size.z};
 
-        root.SetAttribute("Filename", filename.string());
-        if (texture)
+        const uint32_t mips           = description.mipLevels;
+        const uint32_t layers         = description.arrayLayers;
+        const bool generateMips       = mips > 1;
+        const RHI::ResourceState rest = RHI::StateFromLayout(layout);
+
+        // UploadImage moves the uploaded subresource Undefined -> CopyDest -> final state.
+        const RHI::ResourceState afterUpload = generateMips ? RHI::ResourceState::CopyDest : rest;
+        if (const RHI::Result r = dev.UploadImage(image, region, texels, afterUpload); RHI::Failed(r))
         {
-            root.SetAttribute("Filter", static_cast<int>(texture->GetFilter()));
-            root.SetAttribute("AddressMode", static_cast<int>(texture->GetAddressMode()));
-            root.SetAttribute("Format", static_cast<int>(texture->GetFormat()));
-            root.SetAttribute("Samples", static_cast<int>(texture->GetSamples()));
-            root.SetAttribute("MipLevels", static_cast<int>(texture->GetMipLevels()));
-            root.SetAttribute("ArrayLayers", static_cast<int>(texture->GetArrayLevels()));
-            root.SetAttribute("UsageBits", static_cast<int>(texture->GetUsage()));
-            root.SetAttribute("Layout", static_cast<int>(texture->GetLayout()));
-            root.SetAttribute("Anisotropic", texture->IsAnisotropic());
+            Log::Error("Image upload failed: {}", RHI::ToString(r));
+            return;
         }
 
-        if (!writer->SaveToFile((GetEngineAssetsPath() / (name + ".xml")).string()))
-            Log::Error("Failed to save image asset to file!");
+        if (generateMips)
+        {
+            dev.ExecuteImmediate(RHI::QueueType::Graphics,
+                                 [&](RHI::CommandList &cmd)
+                                 {
+                                     // GenerateMips wants every mip in CopyDest and leaves every mip in CopySource.
+                                     RHI::ImageBarrier toDst;
+                                     toDst.image  = image;
+                                     toDst.before = RHI::ResourceState::Undefined;
+                                     toDst.after  = RHI::ResourceState::CopyDest;
+                                     toDst.range  = {1, mips - 1, 0, layers};
+                                     cmd.Barrier(std::span<const RHI::ImageBarrier>(&toDst, 1));
+
+                                     cmd.GenerateMips(image);
+
+                                     if (rest != RHI::ResourceState::Undefined)
+                                     {
+                                         RHI::ImageBarrier toRest;
+                                         toRest.image  = image;
+                                         toRest.before = RHI::ResourceState::CopySource;
+                                         toRest.after  = rest;
+                                         toRest.range  = {0, mips, 0, layers};
+                                         cmd.Barrier(std::span<const RHI::ImageBarrier>(&toRest, 1));
+                                     }
+                                 });
+        } else if (mips > 1)
+        {
+            // Unreachable while generateMips == (mips > 1); kept for clarity if that ever changes.
+            TransitionImageLayout(image, RHI::ImageLayout::Undefined, layout, mips - 1, 1, layers, 0);
+        }
     }
 
-    template void ImageAsset</*Image2d*/>::Save();
-    template void ImageAsset<Cubemap>::Save();
-    template void ImageAsset<Image2dArray>::Save();
-    template void ImageAsset<Image3d>::Save();
+    void Image::UploadLayers(std::span<const std::byte> texels, uint32_t layerCount, uint32_t baseLayer) const
+    {
+        if (!image)
+            return;
+        const Ui32Vec3 &size = description.extent;
+        if (const uint64_t need = ExpectedBytes(size, description.format, layerCount); need && texels.size() < need)
+        {
+            Log::Error("Image::UploadLayers: {} bytes supplied but {} are required", texels.size(), need);
+            return;
+        }
+
+        RHI::BufferImageCopy region;
+        region.mip         = 0;
+        region.baseLayer   = baseLayer;
+        region.layerCount  = layerCount;
+        region.imageOffset = {0, 0, 0};
+        region.imageExtent = {size.x, size.y, size.z};
+        if (const RHI::Result r = RHI::MainDevice().UploadImage(image, region, texels, RHI::StateFromLayout(layout));
+            RHI::Failed(r))
+            Log::Error("Image::UploadLayers failed: {}", RHI::ToString(r));
+    }
+
+    // ================================================================ layout helpers
+    void Image::TransitionImageLayout(RHI::RhiImage image, RHI::ImageLayout src, RHI::ImageLayout dst,
+                                      uint32_t mipLevels, uint32_t baseMipLevel, uint32_t layerCount,
+                                      uint32_t baseArrayLayer)
+    {
+        if (!image || src == dst || dst == RHI::ImageLayout::Undefined)
+            return;
+
+        RHI::ImageBarrier b;
+        b.image  = image;
+        b.before = RHI::StateFromLayout(src);
+        b.after  = RHI::StateFromLayout(dst);
+        b.range  = {baseMipLevel, mipLevels, baseArrayLayer, layerCount};
+
+        const RHI::Result r =
+                RHI::MainDevice().ExecuteImmediate(RHI::QueueType::Graphics, [&](RHI::CommandList &cmd)
+                                                   { cmd.Barrier(std::span<const RHI::ImageBarrier>(&b, 1)); });
+        if (RHI::Failed(r))
+            Log::Error("TransitionImageLayout failed: {}", RHI::ToString(r));
+    }
+
+    void Image::Barrier(RHI::CommandList &cmd, const Image &img, RHI::ImageLayout from, RHI::ImageLayout to,
+                        uint32_t baseMip, uint32_t mipCount, uint32_t baseLayer, uint32_t layerCount)
+    {
+        RHI::ImageBarrier b;
+        b.image  = img.GetImage();
+        b.before = RHI::StateFromLayout(from);
+        b.after  = RHI::StateFromLayout(to);
+        b.range  = {baseMip, mipCount, baseLayer, layerCount};
+        cmd.Barrier(std::span<const RHI::ImageBarrier>(&b, 1));
+    }
+
+    uint32_t Image::GetMipLevels(const Ui32Vec3 &extent)
+    {
+        return static_cast<uint32_t>(std::bit_width(std::max(extent.x, std::max(extent.y, extent.z))));
+    }
+
+    RHI::ImageFormat Image::FindSupportedFormat(const std::vector<RHI::ImageFormat> &candidates,
+                                                RHI::ImageUsageFlags usage)
+    {
+        RHI::Device &dev = RHI::MainDevice();
+        for (const RHI::ImageFormat f: candidates)
+            if (dev.SupportsFormat(f, usage))
+                return f;
+        return RHI::ImageFormat::Undefined;
+    }
+
+    // ================================================================ Image1d
+    Image1d::Image1d(const RHI::ImageDesc &desc, RHI::ImageFilter filter, RHI::SamplerAddressMode addressMode,
+                     RHI::ImageLayout layout) :
+        Image(
+                [&]
+                {
+                    RHI::ImageDesc d = desc;
+                    d.type           = RHI::ImageType::Image2D; // a 1D image is an Nx1 2D image
+                    d.extent.y       = std::max(1u, d.extent.y);
+                    d.usage          = d.usage | kAlwaysUsage1d;
+                    return d;
+                }(),
+                filter, addressMode, layout)
+    {
+    }
+
+    Image1d::Image1d(const uint32_t &extent, RHI::ImageFormat format, uint32_t samples) :
+        Image1d(
+                [&]
+                {
+                    RHI::ImageDesc d;
+                    d.type        = RHI::ImageType::Image2D;
+                    d.extent      = {extent, 1, 1};
+                    d.format      = format;
+                    d.usage       = RHI::ImageUsageFlags::DepthStencil | RHI::ImageUsageFlags::Sampled;
+                    d.samples     = samples;
+                    d.mipLevels   = 1;
+                    d.arrayLayers = 1;
+                    d.anisotropic = false;
+                    return d;
+                }(),
+                RHI::ImageFilter::Nearest, RHI::SamplerAddressMode::ClampToEdge,
+                RHI::ImageLayout::DepthStencilAttachment)
+    {
+    }
+
 } // namespace SF::Engine

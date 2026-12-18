@@ -198,7 +198,8 @@ namespace SF::Engine::SplashScreenInternal
 
         auto bitmap = std::make_unique<Bitmap>();
         BitmapSvg::LoadFromMemory(*bitmap, svg, {outputSize});
+        bitmap->EnsureLoaded();
 
-        return make_shared<Image2d>(std::move(bitmap));
+        return std::static_pointer_cast<Image2d>(bitmap->texture);
     }
 } // namespace SF::Engine::SplashScreenInternal

@@ -3,13 +3,11 @@
 #include <Engine/Module.hpp>
 #include <Scene/Scene.hpp>
 
-#include <Rendering/RHI/Commands/CommandBuffer.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
+#include <Rendering/RHI/Descriptors/BindGroup.hpp>
 #include <Rendering/RHI/Memory/Buffer.hpp>
 #include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
 
-#include <Math/BasicMath.hpp>
-#include <Math/Vector.hpp>
+#include <Math/Math.hpp>
 
 #include <array>
 #include <cstdint>
@@ -128,8 +126,8 @@ namespace SF::Engine
         REGISTER_MODULE(ParticleSystem, Module::Stage::Render, Module::Requires<>{});
 
     public:
-        // consts
-        static constexpr uint32_t MAX_TOTAL_PARTICLES = 5'000'000; // should be enough
+        // tiny consts, TODO: do better
+        static constexpr uint32_t MAX_TOTAL_PARTICLES = 5'000'000;
         static constexpr uint32_t MAX_EMITTERS        = 256;
 
         using EmitterHandle                            = uint32_t;
@@ -160,12 +158,12 @@ namespace SF::Engine
         /**
          * @brief Read-only access to the GPU particle buffer for render passes.
          */
-        const Buffer &GetParticleBuffer() const { return *particleBuffer_; }
+        [[nodiscard]] const Buffer &GetParticleBuffer() const { return *particleBuffer_; }
 
         /**
          * @brief Current number of active emitters.
          */
-        uint32_t GetActiveEmitterCount() const { return activeEmitterCount_; }
+        [[nodiscard]] uint32_t GetActiveEmitterCount() const { return activeEmitterCount_; }
 
     private:
         void CreateBuffers();
@@ -173,7 +171,7 @@ namespace SF::Engine
         void CreateDescriptorSet();
         void WriteDescriptors();
 
-        void UploadEmitterParams();
+        void UploadEmitterParams() const;
         void DispatchSimulation(float dt);
 
         std::unique_ptr<Buffer> particleBuffer_; // GpuParticle[MAX_TOTAL_PARTICLES]
@@ -181,7 +179,7 @@ namespace SF::Engine
         std::unique_ptr<Buffer> freelistBuffer_; // uint32_t  atomic counter
 
         std::unique_ptr<ComputePipeline> computePipeline_;
-        std::unique_ptr<DescriptorSet> descriptorSet_;
+        std::unique_ptr<BindGroup> descriptorSet_{};
 
         std::array<ParticleEmitter, MAX_EMITTERS> emitters_{};
         std::vector<EmitterHandle> freeHandles_;

@@ -1,4 +1,5 @@
-#include <Math/BasicMath.hpp>
+#pragma once
+#include <Math/Math.hpp>
 namespace SF::Engine
 {
     struct AtmosphereSettings
@@ -8,7 +9,7 @@ namespace SF::Engine
 
         float sunIntensity;       // lux-ish scale
         float sunAngularDiameter; // usually ~0.53 degrees
-        Vec3 sunDirection;   // normalized vector
+        Vec3 sunDirection;        // normalized vector
 
         float moonIntensity;
         Vec3 moonDirection;

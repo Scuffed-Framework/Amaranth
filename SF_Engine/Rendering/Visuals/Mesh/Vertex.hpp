@@ -1,8 +1,12 @@
 #pragma once
 
-#include <Math/BasicMath.hpp>
+#include <array>
+#include <cstddef>
+#include <optional>
+#include <vector>
+
+#include <Math/Math.hpp>
 #include <Rendering/RHI/Shaders/Shader.hpp>
-#include <volk.h>
 
 namespace SF::Engine
 {
@@ -39,103 +43,38 @@ namespace SF::Engine
                    tangent == rhs.tangent && normal == rhs.normal && jointData == rhs.jointData;
         }
 
-        static VkVertexInputBindingDescription GetBindingDescription()
+        static RHI::VertexBinding GetBindingDescription()
         {
-            VkVertexInputBindingDescription bindingDescription{};
-            bindingDescription.binding   = 0;
-            bindingDescription.stride    = sizeof(Vertex);
-            bindingDescription.inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-            return bindingDescription;
+            return {.binding = 0, .stride = sizeof(Vertex), .rate = RHI::VertexInputRate::PerVertex};
         }
 
-        static std::array<VkVertexInputAttributeDescription, 5> GetAttributeDescriptions()
+        static std::array<RHI::VertexAttribute, 5> GetAttributeDescriptions()
         {
-            std::array<VkVertexInputAttributeDescription, 5> attributeDescriptions{};
-
-            attributeDescriptions[0].binding  = 0;
-            attributeDescriptions[0].location = 0;
-            attributeDescriptions[0].format   = VK_FORMAT_R32G32B32_SFLOAT;
-            attributeDescriptions[0].offset   = offsetof(Vertex, position);
-
-            attributeDescriptions[1].binding  = 0;
-            attributeDescriptions[1].location = 1;
-            attributeDescriptions[1].format   = VK_FORMAT_R32G32B32_SFLOAT;
-            attributeDescriptions[1].offset   = offsetof(Vertex, normal);
-
-            attributeDescriptions[2].binding  = 0;
-            attributeDescriptions[2].location = 2;
-            attributeDescriptions[2].format   = VK_FORMAT_R32G32B32_SFLOAT; // full UVW, not just UV
-            attributeDescriptions[2].offset   = offsetof(Vertex, texCoord);
-
-            attributeDescriptions[3].binding  = 0;
-            attributeDescriptions[3].location = 3;
-            attributeDescriptions[3].format   = VK_FORMAT_R32G32B32_SFLOAT;
-            attributeDescriptions[3].offset   = offsetof(Vertex, tangent);
-
-            attributeDescriptions[4].binding  = 0;
-            attributeDescriptions[4].location = 4;
-            attributeDescriptions[4].format   = VK_FORMAT_R32G32B32_SFLOAT;
-            attributeDescriptions[4].offset   = offsetof(Vertex, color);
-
-            return attributeDescriptions;
+            using VF = RHI::VertexFormat;
+            return {{
+                    {.location = 0, .binding = 0, .format = VF::Float3, .offset = offsetof(Vertex, position)},
+                    {.location = 1, .binding = 0, .format = VF::Float3, .offset = offsetof(Vertex, normal)},
+                    {.location = 2,
+                     .binding  = 0,
+                     .format   = VF::Float3,
+                     .offset   = offsetof(Vertex, texCoord)}, // full UVW
+                    {.location = 3, .binding = 0, .format = VF::Float3, .offset = offsetof(Vertex, tangent)},
+                    {.location = 4, .binding = 0, .format = VF::Float3, .offset = offsetof(Vertex, color)},
+            }};
         }
 
         static Shader::VertexInput GetVertexInput()
         {
-            std::vector<VkVertexInputBindingDescription> bindings(1);
-            bindings[0].binding   = 0;
-            bindings[0].stride    = sizeof(Vertex);
-            bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
+            using VF = RHI::VertexFormat;
 
-            std::vector<VkVertexInputAttributeDescription> attrs(4);
-            attrs[0] = {.location = 0,
-                        .binding  = 0,
-                        .format   = VK_FORMAT_R32G32B32_SFLOAT,
-                        .offset   = offsetof(Vertex, position)};
-            attrs[1] = {.location = 1,
-                        .binding  = 0,
-                        .format   = VK_FORMAT_R32G32B32_SFLOAT,
-                        .offset   = offsetof(Vertex, normal)};
-            attrs[2] = {.location = 2,
-                        .binding  = 0,
-                        .format   = VK_FORMAT_R32G32_SFLOAT,
-                        .offset   = offsetof(Vertex, texCoord)};
-            attrs[3] = {.location = 3,
-                        .binding  = 0,
-                        .format   = VK_FORMAT_R32G32B32_SFLOAT,
-                        .offset   = offsetof(Vertex, tangent)};
+            std::vector bindings{GetBindingDescription()};
 
-            return {std::move(bindings), std::move(attrs)};
-        }
-    };
-
-    // TODO: REMOVE
-    struct PatchVertex
-    {
-        Vec3 position;
-        Vec2 uv;
-        Vec3 normal;
-
-        static Shader::VertexInput GetVertexInput()
-        {
-            std::vector<VkVertexInputBindingDescription> bindings(1);
-            bindings[0].binding   = 0;
-            bindings[0].stride    = sizeof(PatchVertex);
-            bindings[0].inputRate = VK_VERTEX_INPUT_RATE_VERTEX;
-
-            std::vector<VkVertexInputAttributeDescription> attrs(3);
-            attrs[0] = {.location = 0,
-                        .binding  = 0,
-                        .format   = VK_FORMAT_R32G32B32_SFLOAT,
-                        .offset   = offsetof(PatchVertex, position)};
-            attrs[1] = {.location = 1,
-                        .binding  = 0,
-                        .format   = VK_FORMAT_R32G32_SFLOAT,
-                        .offset   = offsetof(PatchVertex, uv)};
-            attrs[2] = {.location = 2,
-                        .binding  = 0,
-                        .format   = VK_FORMAT_R32G32B32_SFLOAT,
-                        .offset   = offsetof(PatchVertex, normal)};
+            std::vector<RHI::VertexAttribute> attrs{
+                    {.location = 0, .binding = 0, .format = VF::Float3, .offset = offsetof(Vertex, position)},
+                    {.location = 1, .binding = 0, .format = VF::Float3, .offset = offsetof(Vertex, normal)},
+                    {.location = 2, .binding = 0, .format = VF::Float2, .offset = offsetof(Vertex, texCoord)},
+                    {.location = 3, .binding = 0, .format = VF::Float3, .offset = offsetof(Vertex, tangent)},
+            };
 
             return {std::move(bindings), std::move(attrs)};
         }

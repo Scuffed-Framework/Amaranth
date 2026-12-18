@@ -4,10 +4,10 @@
 #include <Engine/Engine.hpp>
 
 #include <Platform/Windowing/WindowManager.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
+#include <Rendering/RHI/Descriptors/BindGroup.hpp>
 #include <Rendering/Visuals/Lighting/LightManager.hpp>
 
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <Math/Time.hpp>
 #include <Scene/SceneManager.hpp>
 
@@ -80,37 +80,24 @@ namespace SF::Engine
 
     DurationAsNanoseconds GetDeltaTime() { return Engine::Get()->GetDelta(); }
 
-    const Image2d *GetSceneHDR()
-    {
-        auto *rs = RenderSystem::Get();
-        return dynamic_cast<const Image2d *>(rs->GetAttachment("hdr"));
-    }
-
-    const ImageDepth *GetSceneDepth(const std::string &attachmentName)
-    {
-        auto *rs = RenderSystem::Get();
-        // get attachment is a descriptor
-        return dynamic_cast<const ImageDepth *>(rs->GetAttachment(attachmentName));
-    }
-
-    void BindSharedCameraData(int bind, int count, DescriptorSet *set, const Pipeline *pipeline = nullptr)
+    void BindSharedCameraData(int bind, int count, BindGroup *set, const Pipeline *pipeline)
     {
         if (pipeline && !pipeline->HasBinding(static_cast<uint32_t>(bind)))
             return;
 
-        const VkDescriptorBufferInfo bi{GetSharedCameraBuffer().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkWriteDescriptorSet w0{};
-        w0.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w0.dstSet          = set->GetDescriptorSet();
-        w0.dstBinding      = bind;
-        w0.descriptorCount = count;
-        w0.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w0.pBufferInfo     = &bi;
-        DescriptorSet::Update({w0});
-    }
+        const RHI::RhiBuffer camera = GetSharedCameraBuffer().GetBuffer();
 
-    const Image2d *GetGBufferAlbedo()
-    {
-        return dynamic_cast<const Image2d *>(RenderSystem::Get()->GetAttachment("gbuf_albedo"));
+        std::vector<RHI::BindGroupEntry> entries(static_cast<size_t>(count));
+        for (int i = 0; i < count; ++i)
+        {
+            RHI::BindGroupEntry &e = entries[static_cast<size_t>(i)];
+            e.binding              = static_cast<uint32_t>(bind);
+            e.arrayElement         = static_cast<uint32_t>(i);
+            e.type                 = RHI::DescriptorType::UniformBuffer;
+            e.buffer               = camera;
+            e.offset               = 0;
+            e.range                = ~0ull;
+        }
+        set->Update(entries);
     }
 } // namespace SF::Engine

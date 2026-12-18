@@ -1,7 +1,6 @@
 #pragma once
 
-#include <Rendering/RHI/Commands/CommandBuffer.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
+#include <Rendering/RHI/Descriptors/BindGroup.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 #include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
 #include <memory>
@@ -14,16 +13,14 @@ namespace SF::Engine
         explicit AlligatorNoiseLUT(uint32_t size = 128);
         ~AlligatorNoiseLUT() = default;
 
-        Image3d *GetTexture() const { return texture_.get(); }
-        void Bake(const CommandBuffer &cmd);
+        [[nodiscard]] Image3d *GetTexture() const { return texture_.get(); }
+        void Bake(RHI::CommandList &cmd);
 
     private:
-        void createPipeline();
-
         std::unique_ptr<Image3d> texture_;
         std::unique_ptr<ComputePipeline> pipeline_;
-        std::unique_ptr<DescriptorSet> descSet_;
-        uint32_t size_;
+        std::unique_ptr<BindGroup> descSet_;
+        uint32_t size_{};
         bool baked_ = false;
     };
 

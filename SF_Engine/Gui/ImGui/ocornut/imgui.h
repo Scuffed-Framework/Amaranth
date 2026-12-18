@@ -36,7 +36,7 @@
 #pragma once
 #define IMGUI_VERSION "1.93.0 WIP"
 #define IMGUI_VERSION_NUM 19293
-#include <Math/Vector.hpp>
+#include <Math/Math.hpp>
 
 /*
 Index of this file:
@@ -64,7 +64,7 @@ ImFont)
 // [SECTION] ImGuiPlatformIO + other Platform Dependent Interfaces (ImGuiPlatformMonitor, ImGuiPlatformImeData)
 */
 
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <Rendering/Visuals/Material/Color/Color.hpp>
 #include <cfloat> // FLT_MIN, FLT_MAX
 #include <cstdarg>

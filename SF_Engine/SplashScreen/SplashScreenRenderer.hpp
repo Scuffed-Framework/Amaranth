@@ -8,11 +8,11 @@
 
 namespace SF::Engine
 {
-
-    // Editor & Engine have their splashscreens, Editor is outside of a window as a floating image, like Unreal or Unity
+    // Editor & Engine have their splashscreens, Editor is outside a window as a floating image, like Unreal or Unity
     // Engine is in the window, a video/gif, and more images, credits
 
     // show whilst shaders compile?
+    // TODO: Move to Rendering/Visuals/, if IsChristmas() draw a santa hat on top of the Amaranth Logo.
     class SplashScreenRenderer
     {
         [[nodiscard]] std::string RandomQuote() const
@@ -87,7 +87,7 @@ namespace SF::Engine
                         ImFont *font     = ImGui::GetFont();
 
                         const float quoteSize = ImGui::GetFontSize();
-                        const float titleSize = quoteSize * 1.8f;
+                        const float titleSize = quoteSize * 5.f;
                         const float wrapWidth = extent.x - margin * 2.0f;
 
                         // Measure the wrapped quote so multi-line quotes grow upward.
@@ -96,8 +96,8 @@ namespace SF::Engine
                         const float quoteY = origin.y + extent.y - barHeight - margin - quoteExtent.y;
                         const float titleY = quoteY - titleSize - 8.0f;
 
-                        draw->AddText(font, titleSize, Vec2(origin.x + margin, titleY), PackCol32(255, 255, 255, 255),
-                                      "Scuffed Framework Game Engine");
+                        draw->AddText(font, titleSize, Vec2(origin.x + margin, titleY), PackCol32(255, 12, 21, 255),
+                                      "Amaranth");
                         draw->AddText(font, quoteSize, Vec2(origin.x + margin, quoteY), PackCol32(255, 255, 255, 220),
                                       quote.c_str(), nullptr, wrapWidth);
 

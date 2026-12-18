@@ -1,5 +1,7 @@
-#include "URL.hpp"
+#pragma once
+
 #include <Core/UUID.hpp>
+#include "URL.hpp"
 
 namespace SF::Engine::Networking
 {
@@ -11,10 +13,6 @@ namespace SF::Engine::Networking
     {
         UUID id;
     };
-    void ClientConnect()
-    {
-    }
-    void ServerNewMap()
-    {
-    }
-}
+    inline void ClientConnect() {}
+    inline void ServerNewMap() {}
+} // namespace SF::Engine::Networking

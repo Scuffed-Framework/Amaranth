@@ -39,7 +39,7 @@ namespace SF::Engine
             if (size == 0)
                 return 0;
 
-            auto *file = std::get_if<File *>(&in);
+            const auto file = std::get_if<File *>(&in);
             if (!file || !*file)
                 return -1; // memory streams are read-only
 

@@ -3,7 +3,8 @@
 #include <algorithm>
 #include <array>
 
-#include <Rendering/RenderSystem.hpp> // Log
+#include <Engine/Log/Log.hpp>
+#include <Math/Math.hpp>
 
 #include "VulkanConvert.hpp"
 #include "VulkanDevice.hpp"
@@ -13,16 +14,16 @@ namespace SF::RHI::Vulkan
     namespace
     {
         constexpr size_t QI(QueueType q) { return static_cast<size_t>(q); }
-        constexpr size_t kChunk       = 32; // barriers per vkCmdPipelineBarrier2
-        constexpr size_t kMaxRegions  = 16; // copy regions per vkCmdCopy* call
+        constexpr size_t kChunk            = 32; // barriers per vkCmdPipelineBarrier2
+        constexpr size_t kMaxRegions       = 16; // copy regions per vkCmdCopy* call
         constexpr size_t kMaxVertexBuffers = 16;
 
         // Always-on cheap validation: a recording-state mistake is a programmer error we want to see immediately.
-#define RHI_REQUIRE_RECORDING()                                                                                      \
-    if (!recording_)                                                                                                 \
-    {                                                                                                                \
-        Engine::Log::Error("[RHI/Vulkan] {}: command list is not recording", __func__);                              \
-        return;                                                                                                      \
+#define RHI_REQUIRE_RECORDING()                                                                                        \
+    if (!recording_)                                                                                                   \
+    {                                                                                                                  \
+        Engine::Log::Error("[RHI/Vulkan] {}: command list is not recording", __func__);                                \
+        return;                                                                                                        \
     }
 
         VkExtent3D MipExtent(const ImageDesc &d, uint32_t mip)
@@ -32,7 +33,7 @@ namespace SF::RHI::Vulkan
 
         VkBufferImageCopy ConvertCopy(const BufferImageCopy &r, const ImageDesc &d)
         {
-            Extent3D ext = r.imageExtent;
+            Engine::Ui32Vec3 ext = r.imageExtent;
             if (ext.x == 0 || ext.y == 0 || ext.z == 0)
             {
                 const VkExtent3D m = MipExtent(d, r.mip);
@@ -104,8 +105,8 @@ namespace SF::RHI::Vulkan
             dep.memoryBarrierCount       = hasMemory ? 1u : 0u;
             dep.pMemoryBarriers          = &mb;
             vkCmdPipelineBarrier2(cmd_, &dep);
-            ni = nb   = 0;
-            hasMemory = false;
+            ni = nb         = 0;
+            hasMemory       = false;
             mb.srcStageMask = mb.dstStageMask = 0;
             mb.srcAccessMask = mb.dstAccessMask = 0;
         };
@@ -259,8 +260,8 @@ namespace SF::RHI::Vulkan
                     out.resolveImageView   = rv->view;
                     out.resolveImageLayout = st.layout;
                     const bool integer     = img->desc.format == ImageFormat::R32Uint;
-                    out.resolveMode        = (depth || integer) ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT
-                                                                : VK_RESOLVE_MODE_AVERAGE_BIT;
+                    out.resolveMode =
+                            (depth || integer) ? VK_RESOLVE_MODE_SAMPLE_ZERO_BIT : VK_RESOLVE_MODE_AVERAGE_BIT;
                 }
             }
             return true;
@@ -270,7 +271,7 @@ namespace SF::RHI::Vulkan
             if (!fill(info.color[i], false, color[i]))
                 return;
 
-        VkRenderingAttachmentInfo depthAtt = {};
+        VkRenderingAttachmentInfo depthAtt   = {};
         VkRenderingAttachmentInfo stencilAtt = {};
         bool hasStencil                      = false;
         if (info.hasDepthStencil)
@@ -588,7 +589,7 @@ namespace SF::RHI::Vulkan
             const size_t n = std::min(kMaxRegions, regions.size() - base);
             for (size_t i = 0; i < n; ++i)
             {
-                const ImageCopy &c = regions[base + i];
+                const ImageCopy &c  = regions[base + i];
                 r[i].srcSubresource = {sa, c.srcMip, c.srcLayer, c.layerCount};
                 r[i].srcOffset      = {static_cast<int32_t>(c.srcOffset.x), static_cast<int32_t>(c.srcOffset.y),
                                        static_cast<int32_t>(c.srcOffset.z)};
@@ -617,17 +618,17 @@ namespace SF::RHI::Vulkan
         // One vkCmdBlitImage per filter run; regions are few, so keep it simple.
         for (const ImageBlit &b: regions)
         {
-            VkImageBlit v          = {};
-            v.srcSubresource       = {sa, b.srcMip, b.srcLayer, b.layerCount};
-            v.srcOffsets[0]        = {static_cast<int32_t>(b.srcMin.x), static_cast<int32_t>(b.srcMin.y),
-                                      static_cast<int32_t>(b.srcMin.z)};
-            v.srcOffsets[1]        = {static_cast<int32_t>(b.srcMax.x), static_cast<int32_t>(b.srcMax.y),
-                                      static_cast<int32_t>(b.srcMax.z)};
-            v.dstSubresource       = {da, b.dstMip, b.dstLayer, b.layerCount};
-            v.dstOffsets[0]        = {static_cast<int32_t>(b.dstMin.x), static_cast<int32_t>(b.dstMin.y),
-                                      static_cast<int32_t>(b.dstMin.z)};
-            v.dstOffsets[1]        = {static_cast<int32_t>(b.dstMax.x), static_cast<int32_t>(b.dstMax.y),
-                                      static_cast<int32_t>(b.dstMax.z)};
+            VkImageBlit v    = {};
+            v.srcSubresource = {sa, b.srcMip, b.srcLayer, b.layerCount};
+            v.srcOffsets[0]  = {static_cast<int32_t>(b.srcMin.x), static_cast<int32_t>(b.srcMin.y),
+                                static_cast<int32_t>(b.srcMin.z)};
+            v.srcOffsets[1]  = {static_cast<int32_t>(b.srcMax.x), static_cast<int32_t>(b.srcMax.y),
+                                static_cast<int32_t>(b.srcMax.z)};
+            v.dstSubresource = {da, b.dstMip, b.dstLayer, b.layerCount};
+            v.dstOffsets[0]  = {static_cast<int32_t>(b.dstMin.x), static_cast<int32_t>(b.dstMin.y),
+                                static_cast<int32_t>(b.dstMin.z)};
+            v.dstOffsets[1]  = {static_cast<int32_t>(b.dstMax.x), static_cast<int32_t>(b.dstMax.y),
+                                static_cast<int32_t>(b.dstMax.z)};
             vkCmdBlitImage(cmd_, s->image, VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL, d->image,
                            VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, 1, &v, ToVk(b.filter));
         }
@@ -671,20 +672,20 @@ namespace SF::RHI::Vulkan
 
         auto mipToSrc = [&](uint32_t mip)
         {
-            VkImageMemoryBarrier2 b = {};
-            b.sType                 = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
-            b.srcStageMask          = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-            b.srcAccessMask         = VK_ACCESS_2_TRANSFER_WRITE_BIT;
-            b.dstStageMask          = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
-            b.dstAccessMask         = VK_ACCESS_2_TRANSFER_READ_BIT;
-            b.oldLayout             = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
-            b.newLayout             = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
-            b.srcQueueFamilyIndex   = VK_QUEUE_FAMILY_IGNORED;
-            b.dstQueueFamilyIndex   = VK_QUEUE_FAMILY_IGNORED;
-            b.image                 = img->image;
-            b.subresourceRange      = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, 0, d.arrayLayers};
-            VkDependencyInfo dep    = {};
-            dep.sType               = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
+            VkImageMemoryBarrier2 b     = {};
+            b.sType                     = VK_STRUCTURE_TYPE_IMAGE_MEMORY_BARRIER_2;
+            b.srcStageMask              = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            b.srcAccessMask             = VK_ACCESS_2_TRANSFER_WRITE_BIT;
+            b.dstStageMask              = VK_PIPELINE_STAGE_2_ALL_TRANSFER_BIT;
+            b.dstAccessMask             = VK_ACCESS_2_TRANSFER_READ_BIT;
+            b.oldLayout                 = VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL;
+            b.newLayout                 = VK_IMAGE_LAYOUT_TRANSFER_SRC_OPTIMAL;
+            b.srcQueueFamilyIndex       = VK_QUEUE_FAMILY_IGNORED;
+            b.dstQueueFamilyIndex       = VK_QUEUE_FAMILY_IGNORED;
+            b.image                     = img->image;
+            b.subresourceRange          = {VK_IMAGE_ASPECT_COLOR_BIT, mip, 1, 0, d.arrayLayers};
+            VkDependencyInfo dep        = {};
+            dep.sType                   = VK_STRUCTURE_TYPE_DEPENDENCY_INFO;
             dep.imageMemoryBarrierCount = 1;
             dep.pImageMemoryBarriers    = &b;
             vkCmdPipelineBarrier2(cmd_, &dep);
@@ -777,7 +778,7 @@ namespace SF::RHI::Vulkan
     // Call BeginFrame() before acquiring lists for a frame.
     Expected<CommandList *> VulkanDevice::AcquireCommandList(QueueType queue)
     {
-        ThreadContext &ctx = GetThreadContext();
+        ThreadContext &ctx   = GetThreadContext();
         const uint32_t slot  = GetFrameSlot();
         const uint64_t frame = frameIndex_.load(std::memory_order_relaxed);
         auto &pq             = ctx.q[slot][QI(queue)];
@@ -870,9 +871,9 @@ namespace SF::RHI::Vulkan
             return Result::InvalidDescription;
 
         // No WAIT flag: the caller reads results for frames whose fence has completed.
-        const VkResult vr = vkGetQueryPoolResults(device_, p->pool, first, static_cast<uint32_t>(out.size()),
-                                                  out.size_bytes(), out.data(), sizeof(uint64_t),
-                                                  VK_QUERY_RESULT_64_BIT);
+        const VkResult vr =
+                vkGetQueryPoolResults(device_, p->pool, first, static_cast<uint32_t>(out.size()), out.size_bytes(),
+                                      out.data(), sizeof(uint64_t), VK_QUERY_RESULT_64_BIT);
         return vr == VK_NOT_READY ? Result::NotReady : FromVkResult(vr);
     }
 

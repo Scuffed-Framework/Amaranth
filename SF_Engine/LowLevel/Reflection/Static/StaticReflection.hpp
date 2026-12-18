@@ -48,7 +48,6 @@ Bit-flag enums: probes every bit instead of a numeric range. Must have a fixed u
 #include "../RTTI/TypeId.hpp"
 
 #include <array>
-#include <cstddef>
 #include <cstdint>
 #include <optional>
 #include <string>
@@ -572,7 +571,7 @@ namespace SF::Reflection
         using MemberType = M;
 
         std::string_view name;
-        M C::*ptr;
+        MemberType ClassType::*ptr;
 
         template<typename O>
         constexpr decltype(auto) Get(O &&obj) const

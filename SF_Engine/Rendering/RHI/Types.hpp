@@ -1,11 +1,16 @@
 #pragma once
+#include <Math/Math.hpp>
 #include <cstdint>
+#include <string_view>
 #include <type_traits>
 #include "Handle.hpp"
 
+#ifdef Always
+    #undef Always
+#endif
+
 namespace SF::RHI
 {
-
     template<typename E>
     struct EnableFlags : std::false_type
     {
@@ -42,37 +47,188 @@ namespace SF::RHI
         D3D12
     };
 
+    // ------------------------------------------------------------------------------------------------ pixel formats
+    enum class PixelType : uint8_t
+    {
+        UInt8   = 0, // normalized [0,1]
+        UInt16  = 1, // normalized [0,1]
+        Float16 = 2, // IEEE half, unbounded
+        Float32 = 3, // IEEE single, unbounded
+        Int8    = 4,
+        Int16   = 5
+    };
+
+    enum class FormatKind : uint8_t
+    {
+        Color,
+        Srgb,
+        Uint, // unsigned integer texels
+        Depth,
+        DepthStencil,
+        Stencil,
+        Compressed // block compressed (4x4 blocks)
+    };
+
+    struct FormatInfo
+    {
+        uint8_t channels;
+        uint8_t bytesPerBlock; // per texel, or per 4x4 block for Compressed
+        PixelType type;
+        FormatKind kind;
+    };
+
+    // Single source of truth for formats. Append only. Serialization uses names (ToString / ImageFormatFromString),
+    // never the numeric value, so reordering is safe for assets but keep it stable for binary caches.
+    //   X(Name, channels, bytesPerBlock, PixelType, FormatKind)
+#define SF_RHI_IMAGE_FORMATS(X)                                                                                        \
+    X(R8Unorm, 1, 1, UInt8, Color)                                                                                     \
+    X(RG8Unorm, 2, 2, UInt8, Color)                                                                                    \
+    X(RGBA8Unorm, 4, 4, UInt8, Color)                                                                                  \
+    X(RGBA8Srgb, 4, 4, UInt8, Srgb)                                                                                    \
+    X(BGRA8Unorm, 4, 4, UInt8, Color)                                                                                  \
+    X(BGRA8Srgb, 4, 4, UInt8, Srgb)                                                                                    \
+    X(R16Float, 1, 2, Float16, Color)                                                                                  \
+    X(RG16Float, 2, 4, Float16, Color)                                                                                 \
+    X(RGBA16Float, 4, 8, Float16, Color)                                                                               \
+    X(R32Float, 1, 4, Float32, Color)                                                                                  \
+    X(RG32Float, 2, 8, Float32, Color)                                                                                 \
+    X(RGBA32Float, 4, 16, Float32, Color)                                                                              \
+    X(R32Uint, 1, 4, Float32, Uint)                                                                                    \
+    X(RGB10A2Unorm, 4, 4, UInt8, Color)                                                                                \
+    X(RG11B10Float, 3, 4, Float16, Color)                                                                              \
+    X(D16Unorm, 1, 2, UInt16, Depth)                                                                                   \
+    X(D32Float, 1, 4, Float32, Depth)                                                                                  \
+    X(D24UnormS8Uint, 2, 4, UInt8, DepthStencil)                                                                       \
+    X(D32FloatS8Uint, 2, 8, Float32, DepthStencil)                                                                     \
+    X(BC1Unorm, 4, 8, UInt8, Compressed)                                                                               \
+    X(BC3Unorm, 4, 16, UInt8, Compressed)                                                                              \
+    X(BC4Unorm, 1, 8, UInt8, Compressed)                                                                               \
+    X(BC5Unorm, 2, 16, UInt8, Compressed)                                                                              \
+    X(BC6HUfloat, 3, 16, Float16, Compressed)                                                                          \
+    X(BC7Unorm, 4, 16, UInt8, Compressed)                                                                              \
+    X(S8Unorm, 1, 1, UInt8, Stencil)                                                                                   \
+    X(R16Unorm, 1, 2, UInt16, Color)                                                                                   \
+    X(RG16Unorm, 2, 4, UInt16, Color)                                                                                  \
+    X(RGBA16Unorm, 4, 8, UInt16, Color)                                                                                \
+    X(R8Uint, 1, 1, UInt8, Uint)                                                                                       \
+    X(R16Uint, 1, 2, UInt16, Uint)                                                                                     \
+    X(RG32Uint, 2, 8, Float32, Uint)                                                                                   \
+    X(RGBA32Uint, 4, 16, Float32, Uint)                                                                                \
+    X(R8Snorm, 1, 1, Int8, Color)                                                                                      \
+    X(RG8Snorm, 2, 2, Int8, Color)                                                                                     \
+    X(RGBA8Snorm, 4, 4, Int8, Color)                                                                                   \
+    X(R16Snorm, 1, 2, Int16, Color)                                                                                    \
+    X(RG16Snorm, 2, 4, Int16, Color)                                                                                   \
+    X(RGBA16Snorm, 4, 8, Int16, Color)
+
     enum class ImageFormat : uint16_t
     {
         Undefined,
-        R8Unorm,
-        RG8Unorm,
-        RGBA8Unorm,
-        RGBA8Srgb,
-        BGRA8Unorm,
-        BGRA8Srgb,
-        R16Float,
-        RG16Float,
-        RGBA16Float,
-        R32Float,
-        RG32Float,
-        RGBA32Float,
-        R32Uint,
-        RGB10A2Unorm,
-        RG11B10Float,
-        D16Unorm,
-        D32Float,
-        D24UnormS8Uint,
-        D32FloatS8Uint,
-        BC1Unorm,
-        BC3Unorm,
-        BC4Unorm,
-        BC5Unorm,
-        BC6HUfloat,
-        BC7Unorm,
-        Count
-    }; // SF::Reflection::enum_count_v<Enum>
+#define SF_RHI_FORMAT_ENUM(name, ch, bytes, ptype, kind) name,
+        SF_RHI_IMAGE_FORMATS(SF_RHI_FORMAT_ENUM)
+#undef SF_RHI_FORMAT_ENUM
+        Count // SF::Reflection::enum_count_v<Enum>
+    };
 
+    inline constexpr uint32_t kImageFormatCount = static_cast<uint32_t>(ImageFormat::Count);
+
+    inline constexpr FormatInfo kFormatInfos[] = {{0, 0, PixelType::UInt8, FormatKind::Color}, // Undefined
+#define SF_RHI_FORMAT_INFO(name, ch, bytes, ptype, kind) {ch, bytes, PixelType::ptype, FormatKind::kind},
+                                                  SF_RHI_IMAGE_FORMATS(SF_RHI_FORMAT_INFO)
+#undef SF_RHI_FORMAT_INFO
+    };
+    static_assert(std::size(kFormatInfos) == kImageFormatCount, "format table and enum are out of sync");
+
+    constexpr const FormatInfo &FormatInfoOf(ImageFormat f) noexcept
+    {
+        const auto i = static_cast<uint32_t>(f);
+        return kFormatInfos[i < kImageFormatCount ? i : 0];
+    }
+
+    constexpr const char *ToString(ImageFormat f) noexcept
+    {
+        switch (f)
+        {
+#define SF_RHI_FORMAT_NAME(name, ch, bytes, ptype, kind)                                                               \
+    case ImageFormat::name:                                                                                            \
+        return #name;
+            SF_RHI_IMAGE_FORMATS(SF_RHI_FORMAT_NAME)
+#undef SF_RHI_FORMAT_NAME
+            default:
+                return "Undefined";
+        }
+    }
+
+    /// Inverse of ToString; Undefined for unknown names. Used for serialization.
+    constexpr ImageFormat ImageFormatFromString(std::string_view name) noexcept
+    {
+        for (uint32_t i = 1; i < kImageFormatCount; ++i)
+            if (name == ToString(static_cast<ImageFormat>(i)))
+                return static_cast<ImageFormat>(i);
+        return ImageFormat::Undefined;
+    }
+
+    constexpr bool IsDepthFormat(ImageFormat f) noexcept
+    {
+        const FormatKind k = FormatInfoOf(f).kind;
+        return k == FormatKind::Depth || k == FormatKind::DepthStencil;
+    }
+    constexpr bool HasStencilAspect(ImageFormat f) noexcept
+    {
+        const FormatKind k = FormatInfoOf(f).kind;
+        return k == FormatKind::DepthStencil || k == FormatKind::Stencil;
+    }
+    constexpr bool IsCompressedFormat(ImageFormat f) noexcept { return FormatInfoOf(f).kind == FormatKind::Compressed; }
+    constexpr bool IsSrgbFormat(ImageFormat f) noexcept { return FormatInfoOf(f).kind == FormatKind::Srgb; }
+
+    /// Linear colour format for a pixel type and channel count. 3 channels maps to 4 (3-channel textures are not
+    /// universally supported). Undefined if there is none.
+    constexpr ImageFormat FindImageFormat(PixelType type, uint32_t channels) noexcept
+    {
+        if (channels == 3)
+            channels = 4;
+        for (uint32_t i = 1; i < kImageFormatCount; ++i)
+        {
+            const FormatInfo &info = kFormatInfos[i];
+            if (info.kind == FormatKind::Color && info.type == type && info.channels == channels)
+                return static_cast<ImageFormat>(i);
+        }
+        return ImageFormat::Undefined;
+    }
+
+    constexpr PixelType ImageFormatType(ImageFormat format) noexcept { return FormatInfoOf(format).type; }
+    constexpr uint32_t ImageFormatChannels(ImageFormat format) noexcept { return FormatInfoOf(format).channels; }
+
+    constexpr uint32_t PixelTypeBytes(PixelType type) noexcept
+    {
+        switch (type)
+        {
+            case PixelType::UInt8:
+                return 1;
+            case PixelType::Int8:
+                return 1;
+            case PixelType::UInt16:
+                return 2;
+            case PixelType::Int16:
+                return 2;
+            case PixelType::Float16:
+                return 2;
+            case PixelType::Float32:
+                return 4;
+        }
+        return 0;
+    }
+
+    /// Bytes per texel for uncompressed formats (per 4x4 block for block-compressed ones).
+    constexpr uint32_t FormatBytesPerPixel(ImageFormat format) noexcept { return FormatInfoOf(format).bytesPerBlock; }
+
+    constexpr bool IsFloatFormat(ImageFormat format) noexcept
+    {
+        const FormatInfo &i = FormatInfoOf(format);
+        return i.kind != FormatKind::Uint && (i.type == PixelType::Float16 || i.type == PixelType::Float32);
+    }
+
+    // ------------------------------------------------------------------------------------------------ usage / types
     enum class ImageUsageFlags : uint32_t
     {
         None            = 0,
@@ -112,6 +268,12 @@ namespace SF::RHI
         MirroredRepeat,
         ClampToEdge,
         ClampToBorder
+    };
+    enum class BorderColor : uint8_t
+    {
+        TransparentBlack,
+        OpaqueBlack,
+        OpaqueWhite
     };
     enum class CompareOp : uint8_t
     {
@@ -165,14 +327,9 @@ namespace SF::RHI
     {
     };
 
-    struct Extent3D
-    {
-        uint32_t x = 1, y = 1, z = 1;
-    }; // swap for your UVec3
-
     struct ImageDesc
     {
-        Extent3D extent{};
+        Engine::Ui32Vec3 extent{};
         ImageType type        = ImageType::Image2D;
         ImageFormat format    = ImageFormat::Undefined;
         ImageUsageFlags usage = ImageUsageFlags::Sampled;
@@ -180,6 +337,9 @@ namespace SF::RHI
         uint32_t samples      = 1;
         uint32_t mipLevels    = 1;
         uint32_t arrayLayers  = 1;
+        uint32_t components   = 0;
+        uint32_t voxelSize    = 0;
+        bool anisotropic      = true;
         const char *debugName = nullptr;
     };
 
@@ -192,6 +352,7 @@ namespace SF::RHI
         bool compareEnable  = false;
         CompareOp compareOp = CompareOp::Never;
         float minLod = 0.f, maxLod = 1000.f;
+        BorderColor border = BorderColor::OpaqueWhite; // matches the engine's historical sampler default
     };
 
     struct ImageViewDesc
@@ -199,6 +360,9 @@ namespace SF::RHI
         RhiImage image;
         ImageFormat format = ImageFormat::Undefined; // Undefined = inherit
         uint32_t baseMip = 0, mipCount = ~0u, baseLayer = 0, layerCount = ~0u;
+        // View a Cube image as a 2D array (one slice per face). Storage writes to a cube go through this; a cube view
+        // can only be sampled. Ignored for non-cube images (their array-ness already follows the image).
+        bool asArray = false;
     };
 
 } // namespace SF::RHI

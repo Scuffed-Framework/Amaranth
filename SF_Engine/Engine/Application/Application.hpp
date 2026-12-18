@@ -46,7 +46,6 @@ namespace SF::Engine
     class WindowManager;
     class RenderSystem;
     class SceneManager;
-    class SceneViewport;
 
     std::filesystem::path GetExecutablePathImpl();
 
@@ -71,7 +70,6 @@ namespace SF::Engine
         bool started_ = false;
         std::string path_;
         std::vector<File> modules_;
-        std::vector<std::unique_ptr<SceneViewport>> viewports;
         size_t reg{};
 
     public:

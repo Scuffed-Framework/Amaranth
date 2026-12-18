@@ -5,7 +5,6 @@
 
 namespace SF::RHI
 {
-
     template<typename Tag>
     struct Handle
     {

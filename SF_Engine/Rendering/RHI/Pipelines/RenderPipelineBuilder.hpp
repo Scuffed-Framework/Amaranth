@@ -1,67 +1,38 @@
 #pragma once
 
-#include <Core/Patterns.hpp>
+#include <filesystem>
 #include <memory>
+#include <string>
 #include <vector>
+
+#include <Core/Patterns.hpp>
+
 #include "RhiRenderPipeline.hpp"
 
 namespace SF::Engine
 {
+    using RenderPipelineDesc = RhiRenderPipeline::Desc;
 
     /**
-     * @brief Fluent construction settings for a RhiRenderPipeline, mirroring
-     * DescriptorSetWriteBuilder's style (RHI/Descriptors/DescriptorSetBuilder.hpp) the same way
-     * ComputePipelineBuilder does.
+     * @brief Fluent construction settings for a RhiRenderPipeline.
      *
-     * RhiRenderPipeline (like ComputePipeline) does its real work in its constructor, so this
-     * builder's finishing step is Create()/CreateOffscreen() rather than the base
-     * BuilderPattern::Build(), which is still available if you just want the raw
-     * RenderPipelineDesc (e.g. to feed RenderPipelineCreate::Create() elsewhere, or to stash
-     * and diff against a later config).
+     * The pipeline does its real work in its constructor, so the finishing step is Create(), which builds it for a
+     * set of render target formats. Inside a pass declaration use the pass's own targets so the pipeline can never
+     * disagree with the attachments the frame graph binds:
      *
-     * Usage (normal, tied to a RenderSystem stage/subpass):
-     *   auto pipeline = RenderPipelineBuilder()
+     *   pipeline_ = RenderPipelineBuilder()
      *       .Shader("Shaders/Atmosphere/AtmosphereComposite.shader")
      *       .Depth(RhiRenderPipeline::Depth::None)
-     *       .CullMode(VK_CULL_MODE_NONE)
-     *       .Create(stage);
+     *       .CullMode(RHI::CullMode::None)
+     *       .Create(b.Targets());
      *
-     * Usage (offscreen, e.g. a one-shot LUT bake):
-     *   auto pipeline = RenderPipelineBuilder()
-     *       .Shader("Shaders/Atmosphere/LUT/SkyView.shader")
-     *       .Create(RenderPipelineBuilder::Offscreen{lutRenderPass, 0});
+     * Offscreen / LUT-bake pipelines are no different from scene pipelines: there is no render pass to supply,
+     * just the formats of the images being rendered into.
      */
-    struct RenderPipelineDesc
-    {
-        filesystem::path shaderPath;
-        vector<Shader::VertexInput> vertexInputs;
-        vector<Shader::Define> defines;
-        RhiRenderPipeline::Mode mode   = RhiRenderPipeline::Mode::Polygon;
-        RhiRenderPipeline::Depth depth = RhiRenderPipeline::Depth::ReadWrite;
-        VkPrimitiveTopology topology   = VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST;
-        VkPolygonMode polygonMode      = VK_POLYGON_MODE_FILL;
-        VkCullModeFlags cullMode       = VK_CULL_MODE_BACK_BIT;
-        VkFrontFace frontFace          = VK_FRONT_FACE_COUNTER_CLOCKWISE;
-        bool pushDescriptors           = false;
-        vector<VkDescriptorSetLayout> additionalLayouts;
-        RhiRenderPipeline::Blend blend = RhiRenderPipeline::Blend::PremultipliedAlpha;
-        uint32_t patchControlPoints    = 0;                      // 0 = auto (3) if the shader has tessellation stages
-        vector<VkPipelineColorBlendAttachmentState> blendStates; // only consulted for Blend::Custom
-    };
-
     class RenderPipelineBuilder : public BuilderPattern<RenderPipelineBuilder, RenderPipelineDesc>
     {
     public:
-        // Tags an offscreen render pass + subpass for the CreateOffscreen()-equivalent overload
-        // of Create(), so the same fluent chain can finish either way without two differently
-        // named terminal methods reading awkwardly at the call site.
-        struct Offscreen
-        {
-            VkRenderPass renderPass{};
-            uint32_t subpassIndex = 0;
-        };
-
-        RenderPipelineBuilder &Shader(filesystem::path path)
+        RenderPipelineBuilder &Shader(std::filesystem::path path)
         {
             m_Product.shaderPath = std::move(path);
             return Self();
@@ -73,27 +44,21 @@ namespace SF::Engine
             return Self();
         }
 
-        RenderPipelineBuilder &VertexInputs(vector<Shader::VertexInput> inputs)
+        RenderPipelineBuilder &VertexInputs(std::vector<Shader::VertexInput> inputs)
         {
             m_Product.vertexInputs = std::move(inputs);
             return Self();
         }
 
-        RenderPipelineBuilder &Define(string name, string value = "")
+        RenderPipelineBuilder &Define(std::string name, std::string value = "")
         {
             m_Product.defines.emplace_back(std::move(name), std::move(value));
             return Self();
         }
 
-        RenderPipelineBuilder &Defines(vector<Shader::Define> defines)
+        RenderPipelineBuilder &Defines(std::vector<Shader::Define> defines)
         {
             m_Product.defines = std::move(defines);
-            return Self();
-        }
-
-        RenderPipelineBuilder &Mode(const RhiRenderPipeline::Mode mode)
-        {
-            m_Product.mode = mode;
             return Self();
         }
 
@@ -103,43 +68,38 @@ namespace SF::Engine
             return Self();
         }
 
-        RenderPipelineBuilder &Topology(const VkPrimitiveTopology topology)
+        RenderPipelineBuilder &Topology(const RHI::PrimitiveTopology topology)
         {
             m_Product.topology = topology;
             return Self();
         }
 
-        RenderPipelineBuilder &PolygonMode(const VkPolygonMode mode)
+        RenderPipelineBuilder &PolygonMode(const RHI::PolygonMode mode)
         {
             m_Product.polygonMode = mode;
             return Self();
         }
 
-        RenderPipelineBuilder &CullMode(const VkCullModeFlags mode)
+        RenderPipelineBuilder &CullMode(const RHI::CullMode mode)
         {
             m_Product.cullMode = mode;
             return Self();
         }
 
-        RenderPipelineBuilder &FrontFace(const VkFrontFace face)
+        RenderPipelineBuilder &FrontFace(const RHI::FrontFace face)
         {
             m_Product.frontFace = face;
             return Self();
         }
 
-        RenderPipelineBuilder &PushDescriptors(const bool value = true)
-        {
-            m_Product.pushDescriptors = value;
-            return Self();
-        }
-
-        RenderPipelineBuilder &AdditionalLayout(VkDescriptorSetLayout layout)
+        /// Bind layout appended after set 0 (own) and set 1 (shared samplers).
+        RenderPipelineBuilder &AdditionalLayout(RHI::RhiBindLayout layout)
         {
             m_Product.additionalLayouts.push_back(layout);
             return Self();
         }
 
-        RenderPipelineBuilder &AdditionalLayouts(vector<VkDescriptorSetLayout> layouts)
+        RenderPipelineBuilder &AdditionalLayouts(std::vector<RHI::RhiBindLayout> layouts)
         {
             m_Product.additionalLayouts = std::move(layouts);
             return Self();
@@ -151,55 +111,23 @@ namespace SF::Engine
             return Self();
         }
 
+        /// Only consulted with Blend(Blend::Custom): exactly one entry per colour attachment.
+        RenderPipelineBuilder &BlendStates(std::vector<RHI::BlendAttachment> states)
+        {
+            m_Product.blendStates = std::move(states);
+            return Self();
+        }
+
         RenderPipelineBuilder &PatchControlPoints(const uint32_t n)
         {
             m_Product.patchControlPoints = n;
             return Self();
         }
 
-        // Only consulted when Blend(RhiRenderPipeline::Blend::Custom) is also set; see
-        // RhiRenderPipeline's constructor docs for the exact count required (1 for
-        // Mode::Polygon, attachmentCount for Mode::MRT).
-        RenderPipelineBuilder &BlendStates(vector<VkPipelineColorBlendAttachmentState> states)
+        /// Builds the pipeline for the given attachment formats (normally `PassBuilder::Targets()`).
+        [[nodiscard]] std::unique_ptr<RhiRenderPipeline> Create(RenderTargetFormats targets) const
         {
-            m_Product.blendStates = std::move(states);
-            return Self();
-        }
-
-        // Constructs the real RhiRenderPipeline tied to a RenderSystem stage/subpass.
-        [[nodiscard]] unique_ptr<RhiRenderPipeline> Create(Pipeline::Stage stage) const
-        {
-            return make_unique<RhiRenderPipeline>(
-                    std::move(stage), m_Product.shaderPath, m_Product.vertexInputs, m_Product.defines, m_Product.mode,
-                    m_Product.depth, m_Product.topology, m_Product.polygonMode, m_Product.cullMode, m_Product.frontFace,
-                    m_Product.pushDescriptors, m_Product.additionalLayouts, m_Product.blend, m_Product.blendStates,
-                    m_Product.patchControlPoints);
-        }
-
-        // Stage-free: renders into the given attachment formats (dynamic rendering). Get them from a
-        // frame graph pass declaration (PassBuilder::Targets()), spell them out, or bridge from a
-        // legacy stage with RenderTargetFormats::FromStage(). Mode is derived from the colour
-        // attachment count (1 -> Polygon, otherwise MRT), so Mode() is ignored here.
-        [[nodiscard]] unique_ptr<RhiRenderPipeline> Create(RenderTargetFormats targets) const
-        {
-            return make_unique<RhiRenderPipeline>(std::move(targets), m_Product.shaderPath, m_Product.vertexInputs,
-                                                  m_Product.defines, m_Product.depth, m_Product.topology,
-                                                  m_Product.polygonMode, m_Product.cullMode, m_Product.frontFace,
-                                                  m_Product.pushDescriptors, m_Product.additionalLayouts,
-                                                  m_Product.blend, m_Product.blendStates, m_Product.patchControlPoints);
-        }
-
-        // Constructs the real RhiRenderPipeline against a caller-supplied offscreen
-        // VkRenderPass instead of a RenderSystem stage (e.g. one-shot LUT bakes) -- see
-        // RhiRenderPipeline's offscreen constructor. Note: Mode is ignored here; the offscreen
-        // constructor is always Mode::Polygon.
-        [[nodiscard]] unique_ptr<RhiRenderPipeline> Create(Offscreen target) const
-        {
-            return make_unique<RhiRenderPipeline>(target.renderPass, target.subpassIndex, m_Product.shaderPath,
-                                                  m_Product.vertexInputs, m_Product.defines, m_Product.depth,
-                                                  m_Product.topology, m_Product.polygonMode, m_Product.cullMode,
-                                                  m_Product.frontFace, m_Product.additionalLayouts, m_Product.blend,
-                                                  m_Product.blendStates, m_Product.patchControlPoints);
+            return std::make_unique<RhiRenderPipeline>(std::move(targets), m_Product);
         }
     };
 } // namespace SF::Engine

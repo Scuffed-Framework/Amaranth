@@ -6,12 +6,9 @@ namespace SF::Engine
 {
     struct TemplateScene : Scene
     {
-        explicit TemplateScene(const std::string &name) :
-            Scene(std::unique_ptr<CameraController>{}, name, SceneRendererConfig{}, /*populateDefaults=*/true)
+        explicit TemplateScene(const std::string &name) : Scene(name, SceneRendererConfig{}, /*populateDefaults=*/true)
         {
         }
-        void Start() override {}
-        bool IsPaused() const override { return false; }
     };
 
     /**
@@ -29,18 +26,8 @@ namespace SF::Engine
     class DefaultScene : public Scene
     {
     public:
-        DefaultScene() :
-            Scene(std::make_unique<CameraController>(), "Default Scene", SceneRendererConfig{.enableAtmosphere = true})
-        {
-        }
+        DefaultScene() : Scene("Default Scene", SceneRendererConfig{.enableAtmosphere = true}) {}
 
-        explicit DefaultScene(const std::string &name) :
-            Scene(std::make_unique<CameraController>(), name, SceneRendererConfig{.enableAtmosphere = true})
-        {
-        }
-
-        void Start() override {}
-
-        bool IsPaused() const override { return false; }
+        explicit DefaultScene(const std::string &name) : Scene(name, SceneRendererConfig{.enableAtmosphere = true}) {}
     };
 } // namespace SF::Engine

@@ -1,4 +1,8 @@
-﻿#pragma once
+#pragma once
+
+#include <cstddef>
+#include <cstdint>
+#include <span>
 
 #include "Buffer.hpp"
 
@@ -7,20 +11,15 @@ namespace SF::Engine
     class InstanceBuffer : public Buffer
     {
     public:
-        explicit InstanceBuffer(VkDeviceSize size);
+        explicit InstanceBuffer(uint64_t size);
 
         template<TriviallyCopiable T>
         void Update(std::span<const T> newData)
         {
-            void *data;
-            MapMemory(&data);
-
-            auto byteSpan = std::as_bytes(newData);
-            std::ranges::copy(byteSpan, static_cast<std::byte *>(data));
-
-            UnmapMemory();
+            Update(std::as_bytes(newData));
         }
 
-        void Update(std::span<const std::byte> newData);
+        /// memcpy + flush of the written range. `offset + newData.size()` must fit in the buffer.
+        void Update(std::span<const std::byte> newData, uint64_t offset = 0);
     };
 } // namespace SF::Engine

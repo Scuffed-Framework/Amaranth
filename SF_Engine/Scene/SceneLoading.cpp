@@ -1,46 +1,21 @@
 #include "SceneLoading.hpp"
-#include <Rendering/Camera/EditorCamera.hpp>
 #include <Configuration/Default/DefaultScene.hpp>
 #include <Engine/Log/Log.hpp>
 #include <LowLevel/FileSystem/File.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
-
-#include <fstream>
-#include <sstream>
 #include <stdexcept>
 
 #ifdef _PLATFORM_WINDOWS
-#define WIN32_LEAN_AND_MEAN
-#define NOMINMAX
-#include <windows.h>
-#include <wininet.h>
-#pragma comment(lib, "wininet.lib")
+    #define WIN32_LEAN_AND_MEAN
+    #define NOMINMAX
+    #include <windows.h>
+    #include <wininet.h>
+    #pragma comment(lib, "wininet.lib")
 #endif
 #include <Controllers/CameraController.hpp>
 
 namespace SF::Engine
 {
-
-    // LoadedScene
-    //
-    // Concrete Scene subclass produced by all loaders. It owns the deserialized
-    // scene data and exposes it through the standard Scene interface. Callers
-    // can replace the camera or add systems after loading before handing it to
-    // SceneManager::SetScene().
-
-    class LoadedScene : public Scene
-    {
-    public:
-        explicit LoadedScene(SceneRendererConfig cfg = {}, std::string name = "")
-            : Scene(std::make_unique<CameraController>(), name, cfg)
-        {
-        }
-
-        void Start() override {}
-        bool IsPaused() const override { return false; }
-    };
-
-    // Internal helpers
 
     namespace
     {
@@ -48,14 +23,14 @@ namespace SF::Engine
         std::string FilePathFromURL(const std::string &url)
         {
             constexpr std::string_view prefix = "file://";
-            std::string path = url.starts_with(prefix) ? url.substr(prefix.size()) : url;
+            std::string path                  = url.starts_with(prefix) ? url.substr(prefix.size()) : url;
 
 #ifdef _PLATFORM_WINDOWS
             // "file:///C:/foo" → "C:/foo"
             if (path.starts_with("/") && path.size() > 2 && path[2] == ':')
                 path = path.substr(1);
             // Forward-slashes are fine on modern Windows, but normalise anyway
-            for (auto &c : path)
+            for (auto &c: path)
                 if (c == '/')
                     c = '\\';
 #endif
@@ -64,10 +39,9 @@ namespace SF::Engine
 
         // Deserialise XML text into a LoadedScene and return it.
         // Returns nullptr + fills error on failure.
-        std::unique_ptr<Scene> ParseXML(const std::string &xmlText,
-                                        std::string &outError)
+        std::unique_ptr<Scene> ParseXML(const std::string &xmlText, std::string &outError)
         {
-            XMLModule* reader = XMLModule::Get();
+            XMLModule *reader = XMLModule::Get();
             if (!reader->LoadFromString(xmlText))
             {
                 outError = "XML parse error: " + reader->GetLastError();
@@ -84,33 +58,28 @@ namespace SF::Engine
             root.GetAttribute("sun", sun);
             cfg.enableAtmosphere = atmo;
 
-            auto scene = std::make_unique<LoadedScene>(cfg, name);
+            auto scene = std::make_unique<Scene>(name, cfg);
             scene->Deserialize(root);
             return scene;
         }
 
 #ifdef _PLATFORM_WINDOWS
-        // Minimal WinINet HTTP GET → returns body as string, throws on failure
+        // Minimal WinINet HTTP GET -> returns body as string, throws on failure
         std::string HttpGet(const std::string &urlStr)
         {
-            HINTERNET hInternet = InternetOpenA(
-                "SF_Engine/1.0",
-                INTERNET_OPEN_TYPE_PRECONFIG,
-                nullptr, nullptr, 0);
+            HINTERNET hInternet = InternetOpenA("SF_Engine/1.0", INTERNET_OPEN_TYPE_PRECONFIG, nullptr, nullptr, 0);
             if (!hInternet)
-                throw std::runtime_error("InternetOpen failed: " +
-                                         std::to_string(GetLastError()));
+                throw std::runtime_error("InternetOpen failed: " + std::to_string(GetLastError()));
 
-            HINTERNET hUrl = InternetOpenUrlA(
-                hInternet, urlStr.c_str(), nullptr, 0,
-                INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE |
-                    INTERNET_FLAG_SECURE, // ignored for http://, harmless for https://
-                0);
+            HINTERNET hUrl =
+                    InternetOpenUrlA(hInternet, urlStr.c_str(), nullptr, 0,
+                                     INTERNET_FLAG_RELOAD | INTERNET_FLAG_NO_CACHE_WRITE |
+                                             INTERNET_FLAG_SECURE, // ignored for http://, harmless for https://
+                                     0);
             if (!hUrl)
             {
                 InternetCloseHandle(hInternet);
-                throw std::runtime_error("InternetOpenUrl failed: " +
-                                         std::to_string(GetLastError()));
+                throw std::runtime_error("InternetOpenUrl failed: " + std::to_string(GetLastError()));
             }
 
             std::string body;
@@ -169,7 +138,7 @@ namespace SF::Engine
 #ifdef _PLATFORM_WINDOWS
         if (rawPath.starts_with("/") && rawPath.size() > 2 && rawPath[2] == ':')
             rawPath = rawPath.substr(1);
-        for (auto &c : rawPath)
+        for (auto &c: rawPath)
             if (c == '/')
                 c = '\\';
 #endif
@@ -178,15 +147,12 @@ namespace SF::Engine
 
     static std::unordered_map<std::string, std::string> s_sceneMap; // name → xml text
 
-    void MapSceneSource::Register(const std::string &name, const std::string &xmlText)
-    {
-        s_sceneMap[name] = xmlText;
-    }
+    void MapSceneSource::Register(const std::string &name, const std::string &xmlText) { s_sceneMap[name] = xmlText; }
 
     SceneLoadResult MapSceneSource::Load(const std::string &name)
     {
         // Strip map:// prefix if present
-        std::string key = name;
+        std::string key                   = name;
         constexpr std::string_view prefix = "map://";
         if (key.starts_with(prefix))
             key = key.substr(prefix.size());
@@ -217,8 +183,7 @@ namespace SF::Engine
         try
         {
             xmlText = HttpGet(url);
-        }
-        catch (const std::exception &e)
+        } catch (const std::exception &e)
         {
             return {nullptr, std::string("HTTP fetch failed: ") + e.what(), false};
         }
@@ -235,9 +200,5 @@ namespace SF::Engine
         return {std::move(scene), {}, true};
     }
 
-    SceneLoadResult HttpSceneSource::Load(const URL &url)
-    {
-        return Load(url.ToString());
-    }
-
+    SceneLoadResult HttpSceneSource::Load(const URL &url) { return Load(url.ToString()); }
 } // namespace SF::Engine

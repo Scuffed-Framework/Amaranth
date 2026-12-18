@@ -1,6 +1,6 @@
 #include "Transform.hpp"
 #include <EntityComponentSystem/Entity.hpp>
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 
 #pragma GCC diagnostic push
 #pragma GCC diagnostic ignored "-Wpragmas"

@@ -1,23 +1,35 @@
 #include "InstanceBuffer.hpp"
-#include <algorithm>
-#include <ranges>
+
+#include <cstring>
+
+#include <Engine/Log/Log.hpp>
 
 namespace SF::Engine
 {
-    InstanceBuffer::InstanceBuffer(VkDeviceSize size) :
-        Buffer(size, VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-               VMA_MEMORY_USAGE_AUTO, // or VMA_MEMORY_USAGE_CPU_TO_GPU
-               VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT | VMA_ALLOCATION_CREATE_MAPPED_BIT)
+    InstanceBuffer::InstanceBuffer(uint64_t size) :
+        Buffer(size, RHI::BufferUsageFlags::Vertex, RHI::MemoryUsage::Dynamic)
     {
     }
 
-    void InstanceBuffer::Update(std::span<const std::byte> newData)
+    void InstanceBuffer::Update(std::span<const std::byte> newData, uint64_t offset)
     {
-        void *data;
-        MapMemory(&data);
+        if (newData.empty())
+            return;
 
-        std::ranges::copy(newData, static_cast<std::byte *>(data));
+        if (!mapped_) // not host-visible on this device: staged copy
+        {
+            Upload(newData, offset);
+            return;
+        }
 
-        UnmapMemory(); // Shocker
+        if (offset + newData.size() > size_)
+        {
+            Log::Error("InstanceBuffer::Update: {} bytes at offset {} exceed buffer size {}", newData.size(), offset,
+                       size_);
+            return;
+        }
+
+        std::memcpy(mapped_ + offset, newData.data(), newData.size());
+        FlushMemory(offset, newData.size());
     }
 } // namespace SF::Engine

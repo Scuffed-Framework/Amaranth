@@ -358,6 +358,16 @@ namespace SF::Engine
     constexpr auto UUID_Namespace_URL  = "6ba7b811-9dad-11d1-80b4-00c04fd430c8"_uuid;
     constexpr auto UUID_Namespace_OID  = "6ba7b812-9dad-11d1-80b4-00c04fd430c8"_uuid;
     constexpr auto UUID_Namespace_X500 = "6ba7b814-9dad-11d1-80b4-00c04fd430c8"_uuid;
+
+    struct UUIDHash
+    {
+        size_t operator()(const UUID &id) const noexcept
+        {
+            uint64_t v;
+            std::memcpy(&v, id.Bytes(), 8);
+            return static_cast<size_t>(v);
+        }
+    };
 } // namespace SF::Engine
 
 template<>

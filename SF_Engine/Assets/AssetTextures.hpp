@@ -148,9 +148,11 @@ namespace SF::Engine
         {
             auto bitmap = std::make_unique<Bitmap>();
             BitmapSvg::LoadFromMemory(*bitmap, svg, {size, size});
-            return std::make_shared<Image2d>(std::move(bitmap));
+            bitmap->EnsureLoaded();
+            return std::static_pointer_cast<Image2d>(bitmap->texture);
         }
 
+        // TODO: should be our Earth LED matrix map
         inline std::string LogoBody()
         {
             return R"svg(

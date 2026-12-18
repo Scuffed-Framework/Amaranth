@@ -3,7 +3,6 @@
 
 namespace SF::Engine
 {
-
     class Version
     {
     public:

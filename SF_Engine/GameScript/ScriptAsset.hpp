@@ -41,7 +41,7 @@ namespace SF::Engine
         }
 
         /// Stores the source and registers this asset with its ScriptModule (build is lazy).
-        bool Load(std::span<const uint8_t> data) override;
+        bool Load(const InputDataVariant &data) override;
 
         /// Runs a global function, e.g. "void Start()".
         void ExecuteFunction(const std::string &decl) const;

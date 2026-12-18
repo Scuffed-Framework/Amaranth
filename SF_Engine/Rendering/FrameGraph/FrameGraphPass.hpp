@@ -1,191 +1,173 @@
 #pragma once
 
-#include <concepts>
 #include <functional>
 #include <string>
 #include <string_view>
 #include <utility>
 
-#include "EngineRenderpassManager.hpp"
+#include <Core/ConstructorManagement.hpp>
+#include <Rendering/RHI/Pipelines/RenderTargetFormats.hpp>
+
 #include "FrameGraph.hpp"
 #include "FrameGraphDraw.hpp"
-#include <Rendering/RHI/Pipelines/RenderTargetFormats.hpp>
 
 namespace SF::Engine
 {
     /**
-     * @brief Execute-phase view of the graph handed to a pass's execute lambda / hook.
+     * @brief Execute-phase view of the frame handed to a pass's execute function.
      *
-     * Resources are resolved through the graph (so a pass never touches
-     * RenderSystem::GetAttachment() by name), and draws go through Submit() so the draw path
-     * (direct / indexed / indirect / count / multi) is a per-call choice.
+     * Resources are resolved through the graph (a pass never looks images up by name), and draws go through
+     * Submit() so the draw path (direct / indexed / indirect / count / multi) is a per-call choice. For a pass that
+     * declared attachments the rendering scope, viewport and scissor are already set up.
      */
     class PassContext
     {
     public:
-        PassContext(const FrameGraph &graph, const CommandBuffer &cmd) : graph_(graph), cmd_(cmd) {}
+        PassContext(FrameGraph &graph, RHI::CommandList &cmd, const UVec2 &renderExtent) :
+            graph_(graph), cmd_(cmd), renderExtent_(renderExtent)
+        {
+        }
 
-        [[nodiscard]] const CommandBuffer &Cmd() const { return cmd_; }
-        [[nodiscard]] VkCommandBuffer Vk() const { return cmd_; }
+        [[nodiscard]] RHI::CommandList &Cmd() const { return cmd_; }
+        [[nodiscard]] const FrameGraph &Graph() const { return graph_; }
 
-        [[nodiscard]] Texture Get(ResourceHandle resource, uint64_t *outGeneration = nullptr) const
+        /// Size of the pass's attachments (the viewport/scissor area); {0,0} for passes without attachments.
+        [[nodiscard]] const UVec2 &RenderExtent() const { return renderExtent_; }
+
+        [[nodiscard]] GraphImage Get(ResourceHandle resource, uint64_t *outGeneration = nullptr) const
         {
             return graph_.Resolve(resource, outGeneration);
         }
 
+        /// View of a mip/layer sub-range (e.g. one mip of a pyramid as a storage image).
+        [[nodiscard]] RHI::RhiImageView GetView(ResourceHandle resource, uint32_t baseMip, uint32_t mipCount,
+                                                uint32_t baseLayer = 0, uint32_t layerCount = 1) const
+        {
+            return graph_.GetSubresourceView(resource, baseMip, mipCount, baseLayer, layerCount);
+        }
+
         void Submit(const DrawCall &call) const { RecordDraw(cmd_, call); }
-        void Dispatch(uint32_t x, uint32_t y, uint32_t z) const { vkCmdDispatch(cmd_, x, y, z); }
+        void Dispatch(uint32_t x, uint32_t y, uint32_t z) const { cmd_.Dispatch(x, y, z); }
+
+        /// Execution + memory dependency between two dependent dispatches of the same storage resource
+        /// inside one pass (e.g. successive mip downsamples). Cross-pass dependencies are the graph's job.
+        void StorageBarrier() const
+        {
+            const RHI::MemoryBarrier mb{RHI::ResourceState::UnorderedAccess, RHI::ResourceState::UnorderedAccess};
+            cmd_.Barrier({}, {}, std::span(&mb, 1));
+        }
 
     private:
-        const FrameGraph &graph_;
-        const CommandBuffer &cmd_;
+        FrameGraph &graph_;
+        RHI::CommandList &cmd_;
+        UVec2 renderExtent_;
     };
 
-    using PassExecuteFn = std::function<void(PassContext &)>;
-
     /**
-     * @brief Declare-phase API. Wraps one graph node so a pass states what it creates / reads /
-     * writes right where the pass is defined (inside its own Declare(), or in the lambda given
-     * to Renderer::AddGraphPass).
+     * @brief Declare-phase API: wraps one graph node so a pass states what it creates / reads / writes, and which
+     * images are its attachments, right where the pass is defined.
      *
-     * Resources are referenced by the name they were registered under in FrameGraph::ImportResource().
+     * Create(): this pass fully (re)initialises the image and doesn't care what was there (attachments clear).
+     * Write():  read-modify-write of something an earlier pass produced (attachments load).
+     * Read():   consumes it.
      */
     class PassBuilder
     {
     public:
-        /// Which EngineRenderpass hook the execute lambda runs in. Compute work must run outside
-        /// a render pass (PreRender); draws run inside it (Render).
-        enum class Phase
-        {
-            Render,
-            PreRender
-        };
-
-        PassBuilder(FrameGraph &graph, FrameGraphRenderpassNode &node) : graph_(graph), node_(node) {}
+        PassBuilder(FrameGraph &graph, FrameGraph::PassNode &node) : graph_(graph), node_(node) {}
 
         [[nodiscard]] ResourceHandle Get(std::string_view name) const { return graph_.RequireResource(name); }
+        [[nodiscard]] ResourceHandle Backbuffer() const { return graph_.Backbuffer(); }
+
+        /// Read-only graph access for objects that track graph resources (GraphBindGroup).
+        [[nodiscard]] const FrameGraph &Graph() const { return graph_; }
+
+        ResourceHandle Create(ResourceHandle h, ResourceUsage usage);
+        ResourceHandle Read(ResourceHandle h, ResourceUsage usage);
+        ResourceHandle Write(ResourceHandle h, ResourceUsage usage);
 
         ResourceHandle Create(std::string_view name, ResourceUsage usage) { return Create(Get(name), usage); }
         ResourceHandle Read(std::string_view name, ResourceUsage usage) { return Read(Get(name), usage); }
         ResourceHandle Write(std::string_view name, ResourceUsage usage) { return Write(Get(name), usage); }
 
-        ResourceHandle Create(ResourceHandle h, ResourceUsage usage)
+        /// Creates a graph-owned image and declares this pass as its first writer.
+        ResourceHandle CreateImage(std::string_view name, const GraphImageDesc &desc, ResourceUsage firstUse);
+
+        /// Registers a graph-owned image without declaring any access to it. Follow with CreateColor / CreateDepth /
+        /// Create(...) to say how this pass first uses it.
+        ResourceHandle NewImage(std::string_view name, const GraphImageDesc &desc)
         {
-            graph_.Create(node_, h, usage);
-            return h;
-        }
-        ResourceHandle Read(ResourceHandle h, ResourceUsage usage)
-        {
-            graph_.Read(node_, h, usage);
-            return h;
-        }
-        ResourceHandle Write(ResourceHandle h, ResourceUsage usage)
-        {
-            graph_.Write(node_, h, usage);
-            return h;
+            return graph_.CreateImage(std::string(name), desc);
         }
 
-        /**
-         * Creates a graph-owned transient texture and declares this pass as its first writer.
-         * The graph allocates it (aliased with other transients that don't overlap in render
-         * stages) and plans its layouts/barriers; fetch it in the execute lambda with
-         * PassContext::Get(handle). Later passes use Read()/Write() on the returned handle.
-         */
-        ResourceHandle CreateTransient(std::string_view name, const TransientTextureDesc &desc, ResourceUsage firstUse)
-        {
-            const ResourceHandle h = graph_.CreateTransientTexture(std::string(name), desc);
-            graph_.Create(node_, h, firstUse);
-            return h;
-        }
+        // ---- attachments ---------------------------------------------------------------------------------
+        // Attachments are what makes a pass a rendering pass: the graph opens a dynamic-rendering scope over the
+        // declared targets (load op follows Create/Write), sets viewport + scissor to their size, then runs the
+        // execute function. A pass with none is a compute / copy pass and runs outside any rendering scope.
 
-        /// Never cull this pass (present/composite, readback, debug overlay).
-        void SideEffect() { graph_.MarkSideEffect(node_); }
+        /// Create + colour attachment `slot`, cleared to `clear` at the start of the pass.
+        ResourceHandle CreateColor(ResourceHandle h, uint32_t slot, RHI::ClearColor clear = {});
+        /// Write + colour attachment `slot`, existing contents loaded.
+        ResourceHandle WriteColor(ResourceHandle h, uint32_t slot);
+        /// Create + depth attachment, cleared. The engine uses reverse-Z (GreaterEqual), so the default clear is 0.
+        ResourceHandle CreateDepth(ResourceHandle h, RHI::ClearDepthStencil clear = {0.0f, 0});
+        /// Write + depth attachment, existing contents loaded.
+        ResourceHandle WriteDepth(ResourceHandle h);
+        /// Read-only depth attachment (depth test without write); the image can be sampled in the same pass.
+        ResourceHandle ReadDepth(ResourceHandle h);
 
-        /// Run the execute lambda in PreRender() (outside the render pass) instead of Render().
-        void Compute() { phase_ = Phase::PreRender; }
+        /// Pass flags
+        void SideEffect() { node_.sideEffect = true; } ///< never cull (present, readback, debug overlay)
+        /// Request the async compute queue. Currently runs inline on the graphics queue (async compute is not
+        /// ported to the RHI yet); declaring it now keeps passes ready for it.
+        void AsyncCompute() { node_.async = true; }
 
-        /**
-         * Run this (compute-only) pass on the dedicated async compute queue. Implies Compute().
-         * The graph plans a fork/join around it (see FrameGraph async compute notes). Rules:
-         *  - it may not depend on a graphics-queue pass of the SAME render stage;
-         *  - while it runs, no graphics pass may touch the images it touches (queue ownership);
-         *  - imported images it touches need a restLayout (FrameGraph::ImportResource);
-         *  - buffers are not tracked: it may only use buffers no concurrent graphics work touches.
-         * Ignored (runs inline) when the device has no dedicated compute family.
-         */
-        void AsyncCompute()
-        {
-            graph_.SetQueue(node_, FrameGraphRenderpassNode::QueueKind::AsyncCompute);
-            phase_ = Phase::PreRender;
-        }
-
-        // ---- Render targets (what pipelines are built from) --------------------------------------
-
-        /// Declares `h` as colour output `slot` of this pass. Declare the matching Write()/Create()
-        /// access separately. Pipelines then come from Targets().
-        ResourceHandle ColorAttachment(ResourceHandle h, uint32_t slot)
-        {
-            graph_.SetColorTarget(node_, slot, h);
-            return h;
-        }
-
-        ResourceHandle DepthAttachment(ResourceHandle h)
-        {
-            graph_.SetDepthTarget(node_, h);
-            return h;
-        }
-
-        /// Formats of the attachments declared so far, for RenderPipelineBuilder::Create(Targets()).
-        [[nodiscard]] RenderTargetFormats Targets() const
-        {
-            RenderTargetFormats t;
-            for (const ResourceHandle h: node_.ColorTargets())
-                t.color.push_back(h == ~0u ? VK_FORMAT_UNDEFINED : graph_.FormatOf(h));
-            if (const auto d = node_.DepthTarget())
-                t.depth = graph_.FormatOf(*d);
-            return t;
-        }
-
-        [[nodiscard]] Phase GetPhase() const { return phase_; }
+        /// Formats of the attachments declared so far: what RenderPipelineBuilder::Create(Targets()) needs.
+        [[nodiscard]] RenderTargetFormats Targets() const;
 
     private:
+        void SetColorTarget(uint32_t slot, const FrameGraph::ColorTarget &target);
+
         FrameGraph &graph_;
-        FrameGraphRenderpassNode &node_;
-        Phase phase_ = Phase::Render;
+        FrameGraph::PassNode &node_;
     };
 
-    /// A pass class that wants to declare its own graph resources defines:
-    ///     void Declare(PassBuilder &b);
-    template<typename T>
-    concept DeclaresGraphResources = requires(T &t, PassBuilder &b) { t.Declare(b); };
-
     /**
-     * @brief EngineRenderpass whose body is a lambda. Lets any number of lambda passes live in
-     * EngineRenderpassManager (via AddAnonymous) without needing a class per pass.
+     * @brief A pass whose declaration and execution live in one class.
+     *
+     *   class SSRPass : public RenderPass
+     *   {
+     *       void Declare(PassBuilder &b) override { ... pipeline_ = builder.Create(b.Targets()); }
+     *       void Execute(PassContext &c) override { ... c.Submit(DrawCmd::Direct{3}); }
+     *   };
+     *   renderer.AddPass<SSRPass>("SSR", args...);
      */
-    class LambdaRenderpass final : public EngineRenderpass
+    class RenderPass : NoCopy
     {
+        friend class Renderer;
+
     public:
-        LambdaRenderpass(Pipeline::Stage stage, FrameGraph &graph, std::string name) :
-            EngineRenderpass(std::move(stage)), graph_(graph), name_(std::move(name))
+        RenderPass() = default;
+
+        /// Declare phase: runs once when the pass is added.
+        virtual void Declare(PassBuilder &b) = 0;
+
+        /// Execute phase: runs every frame the pass survives culling.
+        virtual void Execute(PassContext &ctx) = 0;
+
+        [[nodiscard]] bool IsEnabled() const { return enabled_; }
+        void SetEnabled(bool enabled)
         {
+            enabled_ = enabled;
+            if (graph_ && handle_ != kInvalidPass)
+                graph_->SetPassEnabled(handle_, enabled);
         }
 
-        void SetExecute(PassExecuteFn fn, PassBuilder::Phase phase)
-        {
-            execute_ = std::move(fn);
-            phase_   = phase;
-        }
-
-        void PreRender(const CommandBuffer &commandBuffer) override;
-        void Render(const CommandBuffer &commandBuffer) override;
+        [[nodiscard]] PassHandle GetPassHandle() const { return handle_; }
 
     private:
-        void Run(const CommandBuffer &commandBuffer);
-
-        FrameGraph &graph_;
-        std::string name_;
-        PassExecuteFn execute_;
-        PassBuilder::Phase phase_ = PassBuilder::Phase::Render;
+        FrameGraph *graph_   = nullptr;
+        PassHandle handle_   = kInvalidPass;
+        bool enabled_        = true;
     };
 } // namespace SF::Engine

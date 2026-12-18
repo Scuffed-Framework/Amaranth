@@ -14,9 +14,9 @@
 
 #include <Assets/AssetPipeline.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
+#include <Math/TypeSerialization.hpp>
 #include <Rendering/Visuals/Sky/Clouds/CloudSFERenderpass.hpp>
 #include <Scene/SceneRenderer.hpp>
-#include "SceneSerialization.hpp"
 
 #include <Controllers/CameraController.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
@@ -47,11 +47,11 @@ namespace SF::Engine
 
         // populateDefaults = false lets subclasses start from an empty scene instead of
         // getting the sun / point light / cube / floor.
-        explicit Scene(::std::unique_ptr<CameraController> &&cameraController, std::string name,
-                       const SceneRendererConfig &cfg = {}, bool populateDefaults = true);
-        virtual ~Scene();
+        // TODO: we don't need a pointer to a Static Controller
+        explicit Scene(std::string name, const SceneRendererConfig &cfg = {}, bool populateDefaults = true);
+        ~Scene() override;
 
-        virtual void Start() = 0;
+        virtual void Start(){}
         virtual void Update();
         virtual void Render();
 
@@ -142,28 +142,12 @@ namespace SF::Engine
         }
 
         // ---- Camera / rendering ------------------------------------------------------------------------------
-        CameraController *GetCamera() const { return cameraController_.get(); }
-        void SetCamera(std::unique_ptr<CameraController> c) { cameraController_ = std::move(c); }
+        CameraController *GetCameraController() const { return cameraController_; }
 
-        virtual bool IsPaused() const = 0;
+        bool IsPaused() const { return paused; };
 
         LightManager *GetLightManager() const { return sceneRenderer_ ? sceneRenderer_->GetLightManager() : nullptr; }
         SceneRenderer *GetRenderer() const { return sceneRenderer_; }
-
-        template<typename T, typename... Args>
-        T *InjectSFERenderpass(const Pipeline::Stage &stage, Args &&...args)
-        {
-            assert(sceneRenderer_ && "InjectSFERenderpass called before renderer is ready");
-            return sceneRenderer_->AddSFERenderpass<T>(stage, std::forward<Args>(args)...);
-        }
-
-        template<typename T>
-        T *GetSFERenderpass() const
-        {
-            if (!sceneRenderer_)
-                return nullptr;
-            return GetRenderer()->GetSFERenderpass<T>();
-        }
 
         // ---- Files -------------------------------------------------------------------------------------------
         // Atomic save (temp file + rename).
@@ -199,7 +183,7 @@ namespace SF::Engine
 
         /**
          * Places an imported asset in the scene at `position` (world units).
-         *  - MeshAsset : the model's node tree, one entity per node (Transform, plus Mesh + MeshMaterial on
+         *  - Model : the model's node tree, one entity per node (Transform, plus Mesh + MeshMaterial on
          *                nodes that carry geometry). The root rests its lowest point on `position`.
          *  - ImageAsset: a textured quad standing on `position`, aspect-correct, 1 unit tall.
          *  - AudioAsset: an emitter entity carrying an AudioClip (not auto-played).
@@ -209,7 +193,6 @@ namespace SF::Engine
                                  Entity *parent = nullptr);
 
         std::string GetName() const { return name; }
-        static const ImageDepth *GetDepthTexture();
 
     protected:
         // Subclasses can set these before Initialize() to opt out of / into features.
@@ -217,6 +200,7 @@ namespace SF::Engine
         // sunEnabled is currently reserved (not read by Scene).
         bool sunEnabled        = false;
         bool atmosphereEnabled = true;
+        bool paused            = false;
 
     private:
         bool started_     = false;
@@ -229,7 +213,7 @@ namespace SF::Engine
         SystemHolder systems;
         EntityHolder entities;
 
-        std::unique_ptr<CameraController> cameraController_;
+        CameraController *cameraController_; //= &CameraController::Get();
 
         LitMeshSFERenderpass *litPass_     = nullptr;
         AtmosphereSFERenderpass *atmoPass_ = nullptr;
@@ -256,7 +240,7 @@ namespace SF::Engine
 
         void PopulateDefaults(); // sun, point light, cube, floor
 
-        // Mesh handle -> shared GPU mesh (builtin by sourcePath, otherwise by MeshAsset UUID + node).
+        // Mesh handle -> shared GPU mesh (builtin by sourcePath, otherwise by Model UUID + node).
         // Needs the renderer, so it runs from Initialize() / after load / when an entity is placed.
         static void ResolveMesh(Mesh &mesh);
         void ResolveMeshes();

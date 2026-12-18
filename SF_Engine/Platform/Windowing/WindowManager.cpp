@@ -184,12 +184,14 @@ namespace SF::Engine
                        monitors.end());
     }
 
-    Window *WindowManager::AddWindow()
+    Window *WindowManager::AddWindow(const bool focus)
     {
         const auto window = windows.emplace_back(std::make_unique<Window>(windows.size())).get();
         onAddWindow(window, true);
         if (windows.size() == 1)
             Engine::Get()->OnMainWindowReady();
+        if (focus)
+            window->Focus();
         return window;
     }
 

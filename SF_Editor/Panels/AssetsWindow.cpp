@@ -2,14 +2,13 @@
 #include <Assets/Audio/AudioAsset.hpp>
 #include <Assets/Import/AssetImporter.hpp>
 #include <Assets/Materials/MaterialAsset.hpp>
-#include <Assets/Models/MeshAsset.hpp>
+#include <Assets/Models/Model.hpp>
 
 #include <Controllers/CameraController.hpp>
 #include <Engine/Project/Project.hpp>
 
 #include <Gui/DnD.hpp>
 #include <Gui/ImGui/CommonGuiFunctions.hpp>
-#include <Gui/ImGui/ocornut/imgui_impl_vulkan.h>
 
 #include <LowLevel/FileSystem/File.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
@@ -50,8 +49,6 @@ namespace SF::Engine
         constexpr double kDirPollIntervalSec     = 0.5;
         constexpr float kListPreviewSize         = 50.0f;
         constexpr float kDetailsPreviewMaxHeight = 300.0f;
-        constexpr uint32_t kDefaultImageSize     = 256;
-        constexpr VkFormat kDefaultImageFormat   = VK_FORMAT_R8G8B8A8_UNORM;
 
         struct ViewModeInfo
         {
@@ -143,10 +140,10 @@ namespace SF::Engine
         }
 
 
-        template<typename TImage, typename Fn>
+        template<typename Fn>
         bool TryVisit(const std::shared_ptr<AssetBase> &asset, Fn &fn)
         {
-            if (const auto image = Reflection::rtti_pointer_cast<ImageAsset<TImage>>(asset))
+            if (const auto image = Reflection::rtti_pointer_cast<Bitmap>(asset))
             {
                 fn(image);
                 return true;
@@ -157,8 +154,7 @@ namespace SF::Engine
         template<typename Fn>
         bool VisitImageAsset(const std::shared_ptr<AssetBase> &asset, Fn &&fn)
         {
-            return TryVisit<Image2d>(asset, fn) || TryVisit<Image3d>(asset, fn) || TryVisit<Image2dArray>(asset, fn) ||
-                   TryVisit<Cubemap>(asset, fn);
+            return TryVisit(asset, fn);
         }
 
         // Icon / label / accent all come from the asset's registered class (AssetBase::GetAssetClass).
@@ -365,7 +361,7 @@ namespace SF::Engine
         if (ImGui::MenuItem(ICON_MD_CROP " Image3D"))
             CreateImageAsset<Image3d>();
         if (ImGui::MenuItem(ICON_MD_VIEW_COLUMN " Image2D Array"))
-            CreateImageAsset<Image2dArray>();
+            CreateImageAsset<Image2d>();
         if (ImGui::MenuItem(ICON_MD_3D_ROTATION " Cubemap"))
             CreateImageAsset<Cubemap>();
     }
@@ -1271,8 +1267,7 @@ namespace SF::Engine
         ImGui::EndChild();
     }
 
-    template<typename TImage>
-    void AssetBrowser::DrawImageDetails(const std::shared_ptr<ImageAsset<TImage>> &asset)
+    void AssetBrowser::DrawImageDetails(const std::shared_ptr<Bitmap> &asset)
     {
         ImGui::BeginGroup();
 
@@ -1353,13 +1348,13 @@ namespace SF::Engine
         ImGui::Spacing();
         ImGui::SeparatorText("Textures");
 
-        const auto slot = [&](const char *label, AssetRef<ImageAsset<Image2d>> &ref)
+        const auto slot = [&](const char *label, AssetRef<Bitmap> &ref)
         {
             ImGui::AlignTextToFramePadding();
             ImGui::TextUnformatted(label);
             ImGui::SameLine(100.0f);
             ImGui::PushID(label);
-            changed |= DrawAssetRefField<ImageAsset<Image2d>>(ref);
+            changed |= DrawAssetRefField<Bitmap>(ref);
             ImGui::PopID();
         };
         slot("Albedo", material->albedo);
@@ -1392,15 +1387,15 @@ namespace SF::Engine
             if (!asset->assetPath.empty())
                 PropertyRow(ICON_MD_INSERT_DRIVE_FILE " Source", asset->assetPath.filename().string());
 
-            if (const auto model = Reflection::rtti_pointer_cast<MeshAsset>(asset))
+            if (const auto model = Reflection::rtti_pointer_cast<Model>(asset))
             {
                 if (model->IsLoaded())
                 {
-                    const Vec3 size = model->boundsMax - model->boundsMin;
+                    const Vec3 size = model->maxExtents - model->minExtents;
                     char dims[96];
                     snprintf(dims, sizeof(dims), "%.2f x %.2f x %.2f", size.x, size.y, size.z);
                     PropertyRow(ICON_MD_ACCOUNT_TREE " Nodes", std::to_string(model->nodes.size()));
-                    PropertyRow(ICON_MD_VIEW_IN_AR " Meshes", std::to_string(model->GetMeshCount()));
+                    PropertyRow(ICON_MD_VIEW_IN_AR " Meshes", std::to_string(model->GetSubMeshCount()));
                     PropertyRow(ICON_MD_SCATTER_PLOT " Vertices", std::to_string(model->GetVertexCount()));
                     PropertyRow(ICON_MD_CHANGE_HISTORY " Triangles", std::to_string(model->GetTriangleCount()));
                     PropertyRow(ICON_MD_STRAIGHTEN " Size", dims);
@@ -1446,14 +1441,16 @@ namespace SF::Engine
     {
         static_assert(std::is_base_of_v<Image, TImage>, "TImage must derive from Image");
 
-        auto asset = AssetController::Get()->RegisterAsset<ImageAsset<TImage>>("NewTexture");
+        auto asset = AssetController::Get()->RegisterAsset<Bitmap>("NewTexture");
 
         // Only 3D images take a 3D extent. Cubemap uses 2D dimensions (square face size).
-        if constexpr (std::is_same_v<TImage, Image3d>)
+
+        // TODO: Image bitmap settings
+        /*if constexpr (std::is_same_v<TImage, Image3d>)
             asset->Create(UVec3(kDefaultImageSize, kDefaultImageSize, kDefaultImageSize), kDefaultImageFormat);
         else
             asset->Create(UVec2(kDefaultImageSize, kDefaultImageSize), kDefaultImageFormat);
-
+        */
         asset->Save();
         m_selectedAsset = asset->uuid;
     }

@@ -1,59 +1,49 @@
 #pragma once
 
-#include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
-#include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
 #include <memory>
+
+#include <Rendering/FrameGraph/FrameGraphPass.hpp>
+#include <Rendering/RHI/Descriptors/BindGroup.hpp>
+#include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
+
 #include "LightManager.hpp"
 
 namespace SF::Engine
 {
     /**
-     * @brief Two-phase compute SFERenderpass: cluster AABB build + light culling.
+     * @brief Two-phase compute pass: cluster AABB build + light culling.
      *
-     * Both phases run in PreRender() : which executes OUTSIDE the renderpass
-     * (the engine calls PreRender before vkCmdBeginRenderPass). This is the only
-     * correct way to dispatch compute commands in the current pipeline.
+     * Phase 1 - ClusterBuild (first frame and after a resize):
+     *   CLUSTER_X x CLUSTER_Y x CLUSTER_Z threads, one per cluster. Writes view-space AABBs to clusterSSBO.
      *
-     * Phase 1 : ClusterBuild (once on first frame and on resize):
-     *   CLUSTER_X × CLUSTER_Y × CLUSTER_Z threads, one per cluster.
-     *   Writes view-space AABBs to clusterSSBO.
+     * Phase 2 - ClusterCull (every frame):
+     *   64-thread groups x ceil(CLUSTER_COUNT / 64). Tests each light sphere against each cluster AABB and writes
+     *   light indices + per-cluster headers into lightIndexSSBO / lightListSSBO.
      *
-     * Phase 2 : ClusterCull (every frame):
-     *   64-thread groups × ceil(CLUSTER_COUNT/64) dispatches.
-     *   Tests each light sphere against each cluster AABB.
-     *   Writes light indices + per-cluster headers into lightIndexSSBO / lightListSSBO.
-     *
-     * A compute→compute memory barrier separates phases 1 and 2, and a final
-     * compute→fragment barrier ensures light lists are visible to the lighting pass.
+     * The results live in buffers, which the frame graph does not track yet, so the pass brackets its work with
+     * explicit memory barriers (previous frame's fragment reads -> this frame's writes, build -> cull, and
+     * compute writes -> fragment reads for the lighting passes). It is marked SideEffect because nothing in the graph
+     * "reads" its output.
      */
-    class ClusterCullSFERenderpass : public EngineRenderpass
+    class ClusterCullSFERenderpass : public RenderPass
     {
     public:
-        explicit ClusterCullSFERenderpass(Pipeline::Stage stage, LightManager &lightManager);
+        explicit ClusterCullSFERenderpass(LightManager &lightManager);
         ~ClusterCullSFERenderpass() override = default;
 
-        /// Called before the renderpass : safe for compute dispatches.
-        void PreRender(const CommandBuffer &commandBuffer) override;
+        void Declare(PassBuilder &b) override;
+        void Execute(PassContext &ctx) override;
 
-        /// No-op: all work is done in PreRender.
-        void Render(const CommandBuffer & /*commandBuffer*/) override {}
-
-        /// Mark clusters as dirty (call after swapchain resize).
+        /// Mark clusters as dirty (call after a resize).
         void MarkDirty() { clustersDirty_ = true; }
 
     private:
-        void DispatchBuild(const CommandBuffer &commandBuffer);
-        void DispatchCull(const CommandBuffer &commandBuffer);
-        void InsertComputeToComputeBarrier(const CommandBuffer &commandBuffer) const;
-        void InsertComputeToFragmentBarrier(const CommandBuffer &commandBuffer) const;
-
         LightManager &lm_;
 
         std::unique_ptr<ComputePipeline> buildPipeline_;
         std::unique_ptr<ComputePipeline> cullPipeline_;
-        std::unique_ptr<DescriptorSet> buildDescSet_;
-        std::unique_ptr<DescriptorSet> cullDescSet_;
+        std::unique_ptr<BindGroup> buildGroup_;
+        std::unique_ptr<BindGroup> cullGroup_;
 
         bool clustersDirty_ = true;
     };

@@ -2,6 +2,7 @@
 
 #include <cassert>
 #include <memory>
+
 #include "AerialPerspectiveLUT.hpp"
 #include "MultiScatterLUT.hpp"
 #include "SkyViewLUT.hpp"
@@ -11,6 +12,14 @@ namespace SF::Engine
 {
     struct AtmosphereFrameUBO;
 
+    /**
+     * @brief Process-wide atmosphere LUTs. The transmittance and multi-scatter LUTs are static and baked here, at
+     * Init(). The sky-view and aerial-perspective LUTs are re-baked every frame by AtmosphereSFERenderpass as part of
+     * the frame graph (SceneRenderer imports them into the graph as "skyview_lut", "aerial_color", "aerial_trans" and
+     * "aerial_range").
+     *
+     * Init() needs the RHI main device and SharedSamplers (the LUT pipelines use them), i.e. RenderSystem::PostInit().
+     */
     class AtmoLUTs
     {
     public:
@@ -22,27 +31,17 @@ namespace SF::Engine
         AtmoLUTs()
         {
             transmittanceLUT_ = std::make_unique<TransmittanceLUT>(256, 64);
-            {
-                CommandBuffer cmd(true);
-                transmittanceLUT_->Bake(cmd);
-                cmd.SubmitIdle();
-            }
+            transmittanceLUT_->Bake();
+
             multiScatterLUT_ = std::make_unique<MultiScatterLUT>(transmittanceLUT_->GetTexture(), 32, 32);
-            {
-                CommandBuffer cmd(true);
-                multiScatterLUT_->Bake(cmd);
-                cmd.SubmitIdle();
-            }
+            multiScatterLUT_->Bake();
+
             skyViewLUT_ = std::make_unique<SkyViewLUT>(transmittanceLUT_->GetTexture(), multiScatterLUT_->GetTexture(),
                                                        128, 128);
 
             aerialPerspectiveLUT_ = std::make_unique<AerialPerspectiveLUT>(transmittanceLUT_->GetTexture(),
                                                                            multiScatterLUT_->GetTexture());
-            {
-                CommandBuffer cmd(true);
-                aerialPerspectiveLUT_->Bake(cmd, AtmosphereFrameUBO());
-                cmd.SubmitIdle();
-            }
+            aerialPerspectiveLUT_->BakeImmediate(AtmosphereFrameUBO());
         }
 
         ~AtmoLUTs() = default;

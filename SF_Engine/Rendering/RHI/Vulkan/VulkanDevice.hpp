@@ -12,33 +12,31 @@
 #include <array>
 #include <atomic>
 #include <deque>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <string>
-
-#include <Rendering/RHI/Adapter/Instance.hpp>
-#include <Rendering/RHI/Adapter/LogicalDevice.hpp>
-#include <Rendering/RHI/Adapter/PhysicalDevice.hpp>
-#include <Rendering/RHI/Device.hpp>
-#include <Rendering/RHI/HandlePool.hpp>
 #include <vector>
 
+#include <Rendering/RHI/Device.hpp>
+#include <Rendering/RHI/HandlePool.hpp>
+
 #include "VulkanCommandList.hpp"
+#include "VulkanContext.hpp"
 
 namespace SF::RHI::Vulkan
 {
     /**
      * Vulkan implementation of SF::RHI::Device.
      *
-     * Phase A1 scope (implemented): adapter/feature/limit reporting, buffers, images, views, samplers, shader
-     * modules, timeline fences, generational handles, deferred destruction, frames in flight, queue submission
-     * (accepts any CommandList whose native handle is a VkCommandBuffer), one-shot upload/readback.
+     * Implemented: adapter/feature/limit reporting, buffers, images, views, samplers, SPIR-V shader modules with
+     * reflection, bind layouts/groups (descriptor pools, update-after-bind, variable-count bindless arrays),
+     * graphics (incl. tessellation) and compute pipelines with a persistent pipeline cache, timeline fences,
+     * generational handles, deferred destruction, frames in flight, per-thread command pools, swapchain,
+     * queue submission, one-shot upload/readback, query pools.
      *
-     * Phase A2 (returns Result::UnsupportedFeature for now): bind layouts/groups, pipelines, command-list pool,
-     * swapchain, query pools, adapter enumeration.
-     *
-     * Ownership: the device owns Instance / PhysicalDevice / LogicalDevice / VMA. The legacy
-     * SF::Engine::RenderSystem should be migrated to borrow them from here instead of creating its own.
+     * Ownership: the device owns a VulkanContext (instance, physical device, logical device) and the VMA allocator.
+     * The legacy Engine::Instance / PhysicalDevice / LogicalDevice classes are not used by the RHI.
      */
     class VulkanDevice final : public Device
     {
@@ -85,6 +83,8 @@ namespace SF::RHI::Vulkan
         void Destroy(RhiSwapchain h) override;
 
         Result UpdateBindGroup(RhiBindGroup group, std::span<const BindGroupEntry> entries) override;
+        [[nodiscard]] const ShaderReflection *GetShaderReflection(RhiShader shader) const override;
+        Result SavePipelineCache(const char *path) override;
 
         // ---- memory
         [[nodiscard]] std::byte *GetMappedPointer(RhiBuffer buffer) override;
@@ -98,6 +98,7 @@ namespace SF::RHI::Vulkan
         Result UploadImage(RhiImage dst, const BufferImageCopy &region, std::span<const std::byte> data,
                            ResourceState finalState) override;
         Result ReadbackBuffer(RhiBuffer src, uint64_t srcOffset, std::span<std::byte> out) override;
+        Result ExecuteImmediate(QueueType queue, const std::function<void(CommandList &)> &record) override;
 
         // ---- commands / sync
         Expected<CommandList *> AcquireCommandList(QueueType queue) override;
@@ -115,7 +116,7 @@ namespace SF::RHI::Vulkan
         }
         [[nodiscard]] uint64_t GetFrameIndex() const override { return frameIndex_; }
 
-        // ---- swapchain (A2)
+        // ---- swapchain
         Expected<RhiSwapchain> CreateSwapchain(const SwapchainDesc &desc) override;
         Result ResizeSwapchain(RhiSwapchain sc, uint32_t width, uint32_t height) override;
         Result AcquireNextImage(RhiSwapchain sc, SwapchainImage &out) override;
@@ -129,31 +130,32 @@ namespace SF::RHI::Vulkan
         void SetDebugName(RhiImage h, const char *name) override;
 
         // ---- native escape hatches
-        [[nodiscard]] void *GetNativeInstance() const override
+        [[nodiscard]] void *GetNativeInstance() const override { return static_cast<void *>(ctx_->GetInstance()); }
+        [[nodiscard]] void *GetNativeDevice() const override { return static_cast<void *>(device_); }
+        [[nodiscard]] void *GetNativePhysicalDevice() const override
         {
-            return instance_ ? static_cast<void *>(instance_->GetInstance()) : nullptr;
+            return static_cast<void *>(ctx_->GetPhysicalDevice());
         }
-        [[nodiscard]] void *GetNativeDevice() const override { return (void *) device_; }
         [[nodiscard]] void *GetNativeQueue(QueueType queue) const override
         {
-            return (void *) queues_[static_cast<size_t>(queue)].queue;
+            return static_cast<void *>(queues_[static_cast<size_t>(queue)].queue);
         }
         [[nodiscard]] uint64_t GetNativeImage(RhiImage image) const override;
         [[nodiscard]] uint64_t GetNativeImageView(RhiImageView view) const override;
         [[nodiscard]] uint64_t GetNativeBuffer(RhiBuffer buffer) const override;
+        [[nodiscard]] uint64_t GetNativeSampler(RhiSampler sampler) const override;
 
         // ---- Vulkan-only accessors (for engine code still on raw Vk during migration)
+        [[nodiscard]] VkInstance GetVkInstance() const { return ctx_->GetInstance(); }
         [[nodiscard]] VkDevice GetVkDevice() const { return device_; }
-        [[nodiscard]] VkPhysicalDevice GetVkPhysicalDevice() const { return physicalDevice_->GetPhysicalDevice(); }
+        [[nodiscard]] VkPhysicalDevice GetVkPhysicalDevice() const { return ctx_->GetPhysicalDevice(); }
         [[nodiscard]] VmaAllocator GetAllocator() const { return allocator_; }
         [[nodiscard]] VkPipelineCache GetPipelineCache() const { return pipelineCache_; }
         [[nodiscard]] uint32_t GetQueueFamily(QueueType queue) const
         {
             return queues_[static_cast<size_t>(queue)].family;
         }
-        [[nodiscard]] const Engine::Instance &GetInstanceObject() const { return *instance_; }
-        [[nodiscard]] const Engine::PhysicalDevice &GetPhysicalDeviceObject() const { return *physicalDevice_; }
-        [[nodiscard]] const Engine::LogicalDevice &GetLogicalDeviceObject() const { return *logicalDevice_; }
+        [[nodiscard]] const VulkanContext &GetContext() const { return *ctx_; }
 
     private:
         VulkanDevice() = default;
@@ -162,7 +164,8 @@ namespace SF::RHI::Vulkan
         void QueryCapabilities();
         Result CreateAllocator();
         void Shutdown();
-        void ShutdownRuntimeObjects(); // command pools + swapchains; called from Shutdown after WaitIdle
+        void ShutdownRuntimeObjects();          // command pools + swapchains; called from Shutdown after WaitIdle
+        void ShutdownDescriptorsAndPipelines(); // frees live layouts/groups/pipelines, pools, layout cache
 
         // ---- native slot payloads (stored in pools; moved out on Destroy and retired later)
         struct BufferSlot
@@ -195,24 +198,29 @@ namespace SF::RHI::Vulkan
             VkShaderModule module = VK_NULL_HANDLE;
             ShaderStage stage     = ShaderStage::None;
             std::string entry;
+            ShaderReflection reflection;
         };
         struct FenceSlot
         {
             VkSemaphore semaphore = VK_NULL_HANDLE; // timeline
         };
-        // A2 payloads are tag-only for now so the pools and handle types exist.
         struct BindLayoutSlot
         {
             VkDescriptorSetLayout layout = VK_NULL_HANDLE;
+            std::vector<BindLayoutEntry> entries; // authoritative description (validation, writes, pool sizing)
+            bool updateAfterBind = false;
+            bool variableCount   = false; // last binding is a variable-count array
         };
         struct BindGroupSlot
         {
             VkDescriptorSet set = VK_NULL_HANDLE;
+            uint32_t poolIndex  = 0;
+            RhiBindLayout layout{};
         };
         struct PipelineSlot
         {
             VkPipeline pipeline           = VK_NULL_HANDLE;
-            VkPipelineLayout layout       = VK_NULL_HANDLE;
+            VkPipelineLayout layout       = VK_NULL_HANDLE; // shared via layoutCache_, not owned by the pipeline
             VkPipelineBindPoint bindPoint = VK_PIPELINE_BIND_POINT_GRAPHICS;
         };
         struct QueryPoolSlot
@@ -235,7 +243,8 @@ namespace SF::RHI::Vulkan
                 DescriptorSetLayout,
                 Pipeline,
                 PipelineLayout,
-                QueryPool
+                QueryPool,
+                DescriptorSet // native2 = pool index; set memory is reclaimed when the pool drains
             };
             Kind kind;
             uint64_t stamp      = 0; // frame index at destroy time
@@ -255,13 +264,30 @@ namespace SF::RHI::Vulkan
         Result ValidateImageDesc(const ImageDesc &desc) const;
         Result ValidateBufferDesc(const BufferDesc &desc) const;
 
-        // ---- owned legacy Vulkan objects (adopted)
-        std::unique_ptr<Engine::Instance> instance_;
-        std::unique_ptr<Engine::PhysicalDevice> physicalDevice_;
-        std::unique_ptr<Engine::LogicalDevice> logicalDevice_;
+        // ---- descriptors / pipelines (VulkanDevicePipelines.cpp)
+        struct DescPool
+        {
+            VkDescriptorPool pool = VK_NULL_HANDLE;
+            uint32_t live         = 0; // sets handed out and not yet reclaimed
+            uint32_t capacity     = 0; // maxSets
+            bool updateAfterBind  = false;
+            bool dedicated        = false; // sized for exactly one (bindless) set; destroyed when it drains
+        };
+        Result AllocateDescriptorSet(const BindLayoutSlot &layout, VkDescriptorSet &outSet, uint32_t &outPool);
+        void ReleaseDescriptorSet(uint32_t poolIndex) const;
+        Result WriteDescriptors(VkDescriptorSet set, const BindLayoutSlot &layout,
+                                std::span<const BindGroupEntry> entries);
+        Expected<VkPipelineLayout> GetOrCreatePipelineLayout(const PipelineLayoutDesc &desc);
+        Result ValidateShaderAgainstLayout(const ShaderSlot &shader, const PipelineLayoutDesc &layout,
+                                           const char *pipelineName) const;
+        void LoadPipelineCacheFile(const char *path, std::vector<std::byte> &outData) const;
+
+        // ---- Vulkan objects
+        std::unique_ptr<VulkanContext> ctx_;
         VkDevice device_               = VK_NULL_HANDLE;
         VmaAllocator allocator_        = nullptr;
         VkPipelineCache pipelineCache_ = VK_NULL_HANDLE;
+        std::string pipelineCachePath_;
 
         struct QueueState
         {
@@ -350,6 +376,12 @@ namespace SF::RHI::Vulkan
         HandlePool<PipelineSlot, PipelineTag> pipelines_;
         HandlePool<QueryPoolSlot, QueryPoolTag> queryPools_;
         HandlePool<SwapchainSlot, SwapchainTag> swapchains_;
+
+        // ---- descriptor pools and the pipeline-layout cache
+        mutable std::mutex descMutex_;
+        mutable std::vector<DescPool> descPools_;
+        std::mutex layoutCacheMutex_;
+        std::map<std::vector<uint64_t>, VkPipelineLayout> layoutCache_;
 
         // ---- presentation / command pool state
         std::mutex presentMutex_; // only used if the present queue is not the graphics queue

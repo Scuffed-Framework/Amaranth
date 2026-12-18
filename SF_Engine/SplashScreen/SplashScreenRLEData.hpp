@@ -7,6 +7,7 @@
 namespace SF::Engine::SplashScreenInternal
 {
 
+    // TODO: Draw SVG with a list of points on a grid, and their color. (shared radius) Ui8Vec2 pos, Vec3 col
     enum class RLEBlockType : uint8_t
     {
         Run,

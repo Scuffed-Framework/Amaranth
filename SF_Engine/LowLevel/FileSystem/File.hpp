@@ -4,7 +4,7 @@
 #undef GetCurrentDirectory
 #undef SetCurrentDirectory
 
-#include <chrono>
+#include <Math/Time.hpp>
 #include <cstddef>
 #include <cstring>
 #include <filesystem>
@@ -21,6 +21,7 @@ namespace fs = std::filesystem;
 
 namespace SF::Engine
 {
+    class ResourceSystem;
     enum class FileMode
     {
         Read,
@@ -52,7 +53,7 @@ namespace SF::Engine
         std::chrono::system_clock::time_point lastWriteTime;
     };
 
-    // Todo: Loading from RSCs, path getters should check asset RSC manifests first before checking user's filesystem
+    // Todo: Loading from RSCs
     class File
     {
     public:
@@ -123,7 +124,7 @@ namespace SF::Engine
         {
             return std::filesystem::absolute(p).lexically_normal();
         }
-        
+
         static bool SamePath(const fs::path &a, const fs::path &b)
         {
             std::error_code ec;
@@ -176,10 +177,17 @@ namespace SF::Engine
         mutable size_t m_cachedSize = 0;
         bool m_isOpen               = false;
 
+        std::vector<uint8_t> m_memory;
+        std::size_t m_memPos = 0;
+        bool m_fromRsc       = false;
+
         std::ios::openmode ConvertMode(FileMode mode) const;
-        void UpdateCache();
+        void UpdateCache() const;
 
     public:
+        static void SetResourceSystem(ResourceSystem *rs); // set once at boot
+        static File OpenAsset(std::string_view assetPath); // disk in dev, RSC in production
+
         // Iterator support for directory traversal
         class DirectoryIterator
         {
@@ -382,6 +390,24 @@ namespace SF::Engine
 
     // add more ways if needed
     using InputDataVariant = std::variant<File *, void *, std::span<const uint8_t>>;
+    /**
+     * @brief An InputDataVariant resolved into something a decoder can open.
+     *
+     * Either a path on disk (File*) or a non-owning memory view (span). The memory view must stay alive for
+     * the duration of the Load() call; decoders copy everything they need into PCM before returning.
+     */
+    struct InputDataVariantSource
+    {
+        bool fromFile = false;
+        std::string path;                // valid when fromFile
+        std::span<const uint8_t> memory; // valid when !fromFile
+        std::string extension;           // file extension, or sniffed from the magic bytes for memory
+
+        [[nodiscard]] bool IsFile() const { return fromFile; }
+        [[nodiscard]] std::string Describe() const { return fromFile ? path : "<memory>"; }
+    };
+
+    std::optional<InputDataVariantSource> ResolveInputDataVariantSource(const InputDataVariant &in);
 
     inline std::string SanitizeFileName(std::string s)
     {
@@ -389,6 +415,11 @@ namespace SF::Engine
             if (std::strchr("<>:\"/\\|?*", c) || static_cast<unsigned char>(c) < 32)
                 c = '_';
         return s.empty() ? "Untitled" : s;
+    }
+
+    inline File operator""_asset(const char *path, std::size_t length)
+    {
+        return File::OpenAsset(std::string_view(path, length));
     }
 
 } // namespace SF::Engine

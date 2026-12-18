@@ -1,31 +1,29 @@
 #pragma once
 
-#ifndef VK_NO_PROTOTYPES
-    #define VK_NO_PROTOTYPES
-#endif
-
-#include <volk.h>
-
-#include <Engine/Log/Log.hpp>
-
 #include <cstdint>
 #include <span>
 #include <utility>
 #include <variant>
+
+#include <Engine/Log/Log.hpp>
+#include <Rendering/RHI/CommandList.hpp>
 
 namespace SF::Engine
 {
     /**
      * Draw variants a pass can submit through PassContext::Submit() / RecordDraw().
      *
-     *   Direct / Indexed                      vkCmdDraw / vkCmdDrawIndexed
-     *   Indirect / IndexedIndirect            vkCmdDrawIndirect / vkCmdDrawIndexedIndirect
-     *   IndirectCount / IndexedIndirectCount  vkCmdDraw(Indexed)IndirectCount   (GPU-written count)
-     *   Multi / MultiIndexed                  vkCmdDrawMulti(Indexed)EXT        (VK_EXT_multi_draw)
+     *   Direct / Indexed                      Draw / DrawIndexed
+     *   Indirect / IndexedIndirect            DrawIndirect / DrawIndexedIndirect
+     *   IndexedIndirectCount                  DrawIndexedIndirectCount (GPU-written count; needs the device feature)
+     *   Multi / MultiIndexed                  a batch of draws sharing instance state
      *
-     * Buffers are raw VkBuffers for now (the graph doesn't own buffers yet). A buffer used as
-     * indirect args/count must still be made visible to DRAW_INDIRECT by whatever produced it
-     * (compute cull -> barrier -> draw): the graph can't see it until buffers are graph resources.
+     * There is no RHI primitive for non-indexed indirect-count or for multi-draw, so Multi/MultiIndexed are recorded
+     * as a loop (a backend that gains a native multi-draw can take them over transparently) and a non-indexed
+     * IndirectCount is reported as unsupported instead of silently drawing the wrong thing.
+     *
+     * Buffers are RHI handles. A buffer used as indirect args/count must already be in IndirectArgument state:
+     * the graph doesn't track buffers yet, so whatever produced it (compute cull) records that barrier.
      */
     namespace DrawCmd
     {
@@ -48,50 +46,64 @@ namespace SF::Engine
 
         struct Indirect
         {
-            VkBuffer args;
-            VkDeviceSize offset = 0;
-            uint32_t drawCount  = 1;
-            uint32_t stride     = sizeof(VkDrawIndirectCommand);
+            RHI::RhiBuffer args;
+            uint64_t offset    = 0;
+            uint32_t drawCount = 1;
+            uint32_t stride    = sizeof(RHI::DrawIndirectCommand);
         };
 
         struct IndexedIndirect
         {
-            VkBuffer args;
-            VkDeviceSize offset = 0;
-            uint32_t drawCount  = 1;
-            uint32_t stride     = sizeof(VkDrawIndexedIndirectCommand);
+            RHI::RhiBuffer args;
+            uint64_t offset    = 0;
+            uint32_t drawCount = 1;
+            uint32_t stride    = sizeof(RHI::DrawIndexedIndirectCommand);
         };
 
+        /// Non-indexed draw with a GPU-written count. Not available on the RHI yet (see above).
         struct IndirectCount
         {
-            VkBuffer args;
-            VkDeviceSize offset;
-            VkBuffer count;
-            VkDeviceSize countOffset;
+            RHI::RhiBuffer args;
+            uint64_t offset;
+            RHI::RhiBuffer count;
+            uint64_t countOffset;
             uint32_t maxDraws;
-            uint32_t stride = sizeof(VkDrawIndirectCommand);
+            uint32_t stride = sizeof(RHI::DrawIndirectCommand);
         };
 
         struct IndexedIndirectCount
         {
-            VkBuffer args;
-            VkDeviceSize offset;
-            VkBuffer count;
-            VkDeviceSize countOffset;
+            RHI::RhiBuffer args;
+            uint64_t offset;
+            RHI::RhiBuffer count;
+            uint64_t countOffset;
             uint32_t maxDraws;
-            uint32_t stride = sizeof(VkDrawIndexedIndirectCommand);
+            uint32_t stride = sizeof(RHI::DrawIndexedIndirectCommand);
+        };
+
+        struct MultiDrawInfo
+        {
+            uint32_t firstVertex;
+            uint32_t vertexCount;
+        };
+
+        struct MultiDrawIndexedInfo
+        {
+            uint32_t firstIndex;
+            uint32_t indexCount;
+            int32_t vertexOffset = 0;
         };
 
         struct Multi
         {
-            std::span<const VkMultiDrawInfoEXT> draws;
+            std::span<const MultiDrawInfo> draws;
             uint32_t instanceCount = 1;
             uint32_t firstInstance = 0;
         };
 
         struct MultiIndexed
         {
-            std::span<const VkMultiDrawIndexedInfoEXT> draws;
+            std::span<const MultiDrawIndexedInfo> draws;
             uint32_t instanceCount      = 1;
             uint32_t firstInstance      = 0;
             const int32_t *vertexOffset = nullptr; // null -> use each entry's own vertexOffset
@@ -106,95 +118,58 @@ namespace SF::Engine
     {
         struct DrawRecorder
         {
-            VkCommandBuffer cmd;
+            RHI::CommandList &cmd;
 
             void operator()(const DrawCmd::Direct &d) const
             {
-                vkCmdDraw(cmd, d.vertexCount, d.instanceCount, d.firstVertex, d.firstInstance);
+                cmd.Draw(d.vertexCount, d.instanceCount, d.firstVertex, d.firstInstance);
             }
 
             void operator()(const DrawCmd::Indexed &d) const
             {
-                vkCmdDrawIndexed(cmd, d.indexCount, d.instanceCount, d.firstIndex, d.vertexOffset, d.firstInstance);
+                cmd.DrawIndexed(d.indexCount, d.instanceCount, d.firstIndex, d.vertexOffset, d.firstInstance);
             }
 
             void operator()(const DrawCmd::Indirect &d) const
             {
-                vkCmdDrawIndirect(cmd, d.args, d.offset, d.drawCount, d.stride);
+                cmd.DrawIndirect(d.args, d.offset, d.drawCount, d.stride);
             }
 
             void operator()(const DrawCmd::IndexedIndirect &d) const
             {
-                vkCmdDrawIndexedIndirect(cmd, d.args, d.offset, d.drawCount, d.stride);
+                cmd.DrawIndexedIndirect(d.args, d.offset, d.drawCount, d.stride);
             }
 
-            void operator()(const DrawCmd::IndirectCount &d) const
+            void operator()(const DrawCmd::IndirectCount &) const
             {
-                // No sane CPU fallback: the count lives on the GPU. Skip loudly rather than
-                // draw maxDraws entries of args the producer never meant to be drawn.
-                if (!vkCmdDrawIndirectCount)
-                {
-                    static bool warned = false;
-                    if (!std::exchange(warned, true))
-                        Log::Error("DrawCmd::IndirectCount: vkCmdDrawIndirectCount unavailable; draw skipped");
-                    return;
-                }
-                vkCmdDrawIndirectCount(cmd, d.args, d.offset, d.count, d.countOffset, d.maxDraws, d.stride);
+                static bool warned = false;
+                if (!std::exchange(warned, true))
+                    Log::Error("DrawCmd::IndirectCount: the RHI has no non-indexed indirect-count draw; draw skipped. "
+                               "Use IndexedIndirectCount.");
             }
 
             void operator()(const DrawCmd::IndexedIndirectCount &d) const
             {
-                if (!vkCmdDrawIndexedIndirectCount)
-                {
-                    static bool warned = false;
-                    if (!std::exchange(warned, true))
-                        Log::Error("DrawCmd::IndexedIndirectCount: vkCmdDrawIndexedIndirectCount unavailable; draw "
-                                   "skipped");
-                    return;
-                }
-                vkCmdDrawIndexedIndirectCount(cmd, d.args, d.offset, d.count, d.countOffset, d.maxDraws, d.stride);
+                cmd.DrawIndexedIndirectCount(d.args, d.offset, d.count, d.countOffset, d.maxDraws, d.stride);
             }
 
             void operator()(const DrawCmd::Multi &d) const
             {
-                if (d.draws.empty())
-                    return;
-
-                // VK_EXT_multi_draw is only loaded when the device enabled it; otherwise the
-                // function pointer is null and this degrades to a loop of vkCmdDraw.
-                if (vkCmdDrawMultiEXT)
-                {
-                    vkCmdDrawMultiEXT(cmd, static_cast<uint32_t>(d.draws.size()), d.draws.data(), d.instanceCount,
-                                      d.firstInstance, sizeof(VkMultiDrawInfoEXT));
-                    return;
-                }
-
                 for (const auto &v: d.draws)
-                    vkCmdDraw(cmd, v.vertexCount, d.instanceCount, v.firstVertex, d.firstInstance);
+                    cmd.Draw(v.vertexCount, d.instanceCount, v.firstVertex, d.firstInstance);
             }
 
             void operator()(const DrawCmd::MultiIndexed &d) const
             {
-                if (d.draws.empty())
-                    return;
-
-                if (vkCmdDrawMultiIndexedEXT)
-                {
-                    vkCmdDrawMultiIndexedEXT(cmd, static_cast<uint32_t>(d.draws.size()), d.draws.data(),
-                                             d.instanceCount, d.firstInstance, sizeof(VkMultiDrawIndexedInfoEXT),
-                                             d.vertexOffset);
-                    return;
-                }
-
                 for (const auto &i: d.draws)
-                    vkCmdDrawIndexed(cmd, i.indexCount, d.instanceCount, i.firstIndex,
-                                     d.vertexOffset ? *d.vertexOffset : i.vertexOffset, d.firstInstance);
+                    cmd.DrawIndexed(i.indexCount, d.instanceCount, i.firstIndex,
+                                    d.vertexOffset ? *d.vertexOffset : i.vertexOffset, d.firstInstance);
             }
         };
     } // namespace FrameGraphDetail
 
-    /** Records one DrawCall into an open command buffer inside an active render scope. */
-    inline void RecordDraw(VkCommandBuffer cmd, const DrawCall &call)
+    /** Records one DrawCall into an open command list inside an active rendering scope. */
+    inline void RecordDraw(RHI::CommandList &cmd, const DrawCall &call)
     {
         std::visit(FrameGraphDetail::DrawRecorder{cmd}, call);
     }

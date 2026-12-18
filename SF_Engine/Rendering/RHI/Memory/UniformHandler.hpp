@@ -5,6 +5,7 @@
 #include <optional>
 #include <span>
 #include <string_view>
+#include <Rendering/RHI/Shaders/Shader.hpp> // Shader::UniformBlock (was reached via the legacy Descriptor includes)
 #include "UniformBuffer.hpp"
 
 namespace SF::Engine

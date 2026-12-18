@@ -3,17 +3,19 @@
 #include <Core/UUID.hpp>
 #include <Engine/Log/Log.hpp>
 #include <Engine/Module.hpp>
+#include <LowLevel/FileSystem/File.hpp>
 #include <LowLevel/Reflection/RTTI/RTTICast.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
 #include <array>
 #include <filesystem>
+#include <fstream>
 #include <functional>
 #include <memory>
-#include <span>
 #include <string>
 #include <string_view>
 #include <unordered_map>
 #include <vector>
+
 
 namespace SF::Engine
 {
@@ -25,12 +27,13 @@ namespace SF::Engine
     struct AssetClassDesc
     {
         std::string displayName = "Asset";                      // "Material", "Mesh", ... shown in the browser
-        std::array<float, 4> accent{0.60f, 0.60f, 0.60f, 1.0f}; // type colour bar on browser cards
+        std::array<float, 4> accent{0.60f, 0.60f, 0.60f, 1.0f}; // type color bar on browser cards
         const char *glyph = nullptr;                            // icon-font glyph (UTF-8), null = generic file
     };
 
     struct AssetClassInfo : AssetClassDesc
     {
+        // should probably hold a UUID as the type, like UUID_Asset or UUID_Audio
         std::string typeName; // T::RTTI_TypeName(); also what "ConcreteType" holds in a .meta file
         AssetFactoryFn create;
     };
@@ -103,11 +106,24 @@ namespace SF::Engine
         std::string recordLocator; // ditto
         std::vector<UUID> dependencies; // assets this one needs (e.g. a model's textures)
 
-        virtual ~AssetBase() = default;
+        ~AssetBase() override = default;
 
-        virtual void Save()                                 = 0;
-        virtual bool Load(std::span<const uint8_t> payload) = 0;
+        virtual void Save()                                = 0;
+        virtual bool Load(const InputDataVariant &payload) = 0;
         virtual bool Reload() { return false; };
+
+        virtual bool Cook(std::vector<uint8_t> &out) const
+        {
+            if (assetPath.empty())
+                return false; // procedural asset, nothing to package
+            std::ifstream f(assetPath, std::ios::binary | std::ios::ate);
+            if (!f)
+                return false;
+            out.resize(f.tellg());
+            f.seekg(0);
+            f.read(reinterpret_cast<char *>(out.data()), static_cast<std::streamsize>(out.size()));
+            return static_cast<bool>(f) && !out.empty();
+        }
 
         // Import settings live in <Asset><ImportSettings>. Override to persist per-type settings.
         virtual void SerializeImportSettings(XMLNode & /*node*/) const {}
@@ -122,7 +138,7 @@ namespace SF::Engine
         // audio) leave this alone and build their runtime data in EnsureLoaded() instead.
         virtual bool LoadSourceData() { return true; }
 
-        // The registered class of this asset (display name, accent colour, icon). Never null-ish: an
+        // The registered class of this asset (display name, accent color, icon). Never null-ish: an
         // unregistered class gets a generic entry.
         [[nodiscard]] const AssetClassInfo &GetAssetClass() const;
 
@@ -130,6 +146,7 @@ namespace SF::Engine
         {
             XMLNode asset = node.AddChild("Asset");
             asset.SetAttribute("Name", name);
+            asset.SetAttribute("Path", assetPath);
             asset.SetAttribute(std::string("UUID"), uuid.ToString());
             asset.SetAttribute("ConcreteType", std::string(RTTI_GetTypeName()));
             asset.SetAttribute("Schema", schemaVersion);
@@ -159,9 +176,10 @@ namespace SF::Engine
             // (Older .meta files also carry a numeric "Type" attribute. It is ignored: "ConcreteType" is the type.)
             const XMLNode asset = node.GetChild("Asset");
             asset.GetAttribute("Name", name);
-            uuid = UUID::FromString(asset.GetAttribute(std::string(std::string("UUID"))));
+            uuid = UUID::FromString(asset.GetAttribute(std::string("UUID")));
 
             // Everything below is optional so meta files written before the ARP fields existed still load.
+            assetPath = asset.GetAttribute("Path");
             asset.GetAttribute("Schema", schemaVersion);
             asset.GetAttribute("ImporterVersion", importerVersion);
             asset.GetAttribute("SourceHash", sourceHash);
@@ -227,17 +245,18 @@ namespace SF::Engine
         void Save() override
         {
             // write XML data changes
-            // and implement in e.g. MeshAsset : Asset<Mesh>
+            // and implement in e.g. Model : Asset<Mesh>
         }
     };
 
-    // TODO: LoadResourceFiles()
     class AssetController : public ModuleRegistrar<AssetController>
     {
         friend class ModuleRegistrar<AssetController>;
         REGISTER_MODULE(AssetController, Module::Stage::Normal);
 
         SF_RTTI(AssetController, Module)
+
+        [[nodiscard]] std::vector<std::shared_ptr<AssetBase>> LoadResourceFiles();
 
     public:
         void Update() override {}
@@ -249,13 +268,13 @@ namespace SF::Engine
         // Prefer AssetRegistrar<T>{AssetClassDesc{...}}.
         static void RegisterFactory(const std::string &rttiTypeName, AssetFactoryFn factory);
 
-        // Registers MeshAsset / MaterialAsset / AudioAsset / ImageAsset<...> explicitly. Static-registrar objects in
+        // Registers Model / MaterialAsset / AudioAsset explicitly. Static-registrar objects in
         // otherwise-unreferenced .cpp files get dropped when SF_Engine is linked as a static library,
-        // so the importable types are not left to static initialisation.
+        // so the importable types are not left to static initialization.
         static void RegisterBuiltinFactories();
 
-        void SaveAll();
-        void SaveManifest();
+        void SaveAll() const;
+        void SaveManifest() const;
 
         [[nodiscard]] std::shared_ptr<AssetBase> FindByUUID(const UUID &guid) const;
         [[nodiscard]] std::shared_ptr<AssetBase> FindByName(std::string_view name) const;
@@ -307,8 +326,7 @@ namespace SF::Engine
     template<typename T>
     struct AssetRegistrar
     {
-        static_assert(std::is_base_of_v<AssetBase, T>, "AssetRegistrar<T> requires T to derive from AssetBase "
-                                                       "(this includes Asset<Payload> and ImageAsset<TImage> leaves)");
+        static_assert(std::is_base_of_v<AssetBase, T>, "AssetRegistrar<T> requires T to derive from AssetBase ");
 
         explicit AssetRegistrar(AssetClassDesc desc = {})
         {

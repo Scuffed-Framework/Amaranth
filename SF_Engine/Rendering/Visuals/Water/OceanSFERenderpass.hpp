@@ -1,13 +1,15 @@
 #pragma once
 
-#include <Rendering/FrameGraph/EngineRenderpassInitRegistry.hpp>
-#include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
-#include <Rendering/RHI/Images/Image.hpp>
+#include <memory>
+#include <vector>
+
+#include <Rendering/FrameGraph/FrameGraphPass.hpp>
+#include <Rendering/FrameGraph/GraphBindGroup.hpp>
+#include <Rendering/RHI/Memory/Buffer.hpp>
 #include <Rendering/RHI/Memory/UniformBuffer.hpp>
 #include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
 #include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
-#include <memory>
+
 #include "OceanClipmapMesh.hpp"
 #include "OceanFFTSpectrum.hpp"
 #include "OceanTessellatedMesh.hpp"
@@ -112,60 +114,72 @@ namespace SF::Engine
     static_assert(sizeof(OceanTessellationFrameUBO) == 384,
                   "OceanTessellationFrameUBO size mismatch. Check std140 padding");
 
-    class OceanTessellationSFERenderpass : public EngineRenderpass
+    /**
+     * @brief FFT ocean, simulation half (compute). Draws nothing itself: OceanDrawPass renders the clipmap.
+     *
+     * Per frame: update the time-evolved spectrum -> horizontal FFT -> vertical FFT -> assemble displacement /
+     * slope / foam maps. The initial spectrum (CS_InitializeSpectrum + CS_PackSpectrumConjugate) runs once, on the
+     * first frame.
+     *
+     * Graph images (fixed N x N, layered, RGBA32F; N = OceanFFTSettings::N):
+     *   ocean_initial_spectrum  4 layers  persistent  (written once)
+     *   ocean_fourier           8 layers  transient   (FFT working set; bound at bindings 3 and 6, see below)
+     *   ocean_displacement      4 layers  persistent  (foam lives in alpha and feeds back next frame; zeroed at alloc)
+     *   ocean_slope             4 layers  persistent  (zeroed at alloc)
+     * It writes persistent images, so it is a cull root.
+     *
+     * One .shader file holds all six kernels; each pipeline selects its kernel through the OCEAN_FFT_KERNEL define, so
+     * a kernel only declares the bindings it uses. Every group is therefore written with the full superset below and
+     * GraphBindGroup drops what a kernel doesn't declare:
+     *   0 spectrum UBO   1 SpectrumParameters SSBO   2 initial spectrum   3 fourier   4 displacement   5 slope
+     *   6 fourier
+     * (Bindings 3 and 6 are the same image: the update kernel writes the spectrum there, the FFT kernels transform
+     * it in place, assemble reads the result.)
+     *
+     * Mip chains: the displacement/slope maps have a single mip. The Vulkan-era pass allocated a chain but never
+     * generated it, so distance sampling read uninitialised mips; a per-frame blit chain for layered maps is a
+     * follow-up.
+     */
+    class OceanTessellationSFERenderpass : public RenderPass
     {
-        /*
-        inline static bool s_registered = []()
-        {
-            SFERenderpassInitRegistry::Get().Register(
-                [](SFERenderpassManager &mgr)
-                {
-                    mgr.Add<OceanTessellationSFERenderpass>(
-                        Pipeline::Stage{0, 0}, // was {0, 1}
-                        std::make_unique<OceanTessellationSFERenderpass>(
-                            Pipeline::Stage{0, 0})); // was {0, 1}
-                });
-            return true;
-        }();*/
-
     public:
-        explicit OceanTessellationSFERenderpass(Pipeline::Stage stage, const OceanTessellationParams &params = {});
+        explicit OceanTessellationSFERenderpass(const OceanTessellationParams &params = {});
         ~OceanTessellationSFERenderpass() override = default;
 
-        void Render(const CommandBuffer &commandBuffer) override;
-
-        void UpdateFrameData();
+        void Declare(PassBuilder &b) override;
+        void Execute(PassContext &ctx) override;
 
         void SetParams(const OceanTessellationParams &params);
         OceanTessellationParams &GetParams() { return params_; }
         [[nodiscard]] const OceanTessellationParams &GetParams() const { return params_; }
 
-        // Rebuild mesh topology when patchCount / patchExtent changes.
+        // Rebuild mesh topology when patchCount changes.
         void RebuildMesh();
 
-        void RunFFTPass(const CommandBuffer &cmd);
+        // ---- consumed by OceanDrawPass
+        [[nodiscard]] ResourceHandle GetDisplacement() const { return displacement_; }
+        [[nodiscard]] ResourceHandle GetSlope() const { return slope_; }
+        [[nodiscard]] UniformBuffer &GetFrameBuffer() const { return *ubo_; }
+        [[nodiscard]] const OceanClipmapMesh &GetMesh() const { return *clipmapMesh_; }
+        [[nodiscard]] int GetMaxTessFactor() const { return static_cast<int>(params_.tessFactor); }
 
     private:
-        void syncParamsToFrameData(); // copy all params_ → frameData_
-        void updateUBO();             // upload frameData_ + spectrum UBO to GPU
-        void setupDescriptorSet();
-        void setupComputeDescriptorSets();
+        void SyncParamsToFrameData(); // copy all params_ → frameData_
+        void UpdateFrameData();       // camera / time / clipmap recentre (CPU)
+        void UpdateUBO();             // upload frameData_ + spectrum UBO to GPU
+        void RunFFT(PassContext &ctx);
 
         OceanTessellationParams params_;
         OceanTessellationFrameUBO frameData_{};
         OceanFFTSettings fftSettings_{};
         float accumulatedTime_ = 0.0f;
+        bool needsInit_        = true; // initial spectrum not generated yet
 
-        std::unique_ptr<RhiRenderPipeline> pipeline_;
-        std::unique_ptr<DescriptorSet> descSet_;
         std::unique_ptr<UniformBuffer> ubo_;
         std::unique_ptr<UniformBuffer> spectrumUBO_;
+        std::unique_ptr<Buffer> spectrumParamsBuf_; // 8 x SpectrumParameters, std430
 
-        // One ComputePipeline + DescriptorSet per kernel, each shader file
-        // has a single entry point (see ComputePipeline ctor: shaderStage is
-        // a single file, no BindKernel concept). All four point at the same
-        // OceanFFT.comp.shader source but select their kernel via a #pragma
-        // entry override / define passed at construction.
+        // One pipeline per kernel (same shader file, kernel chosen by define) and one group set per pipeline.
         std::unique_ptr<ComputePipeline> initSpectrumPipeline_;   // CS_InitializeSpectrum
         std::unique_ptr<ComputePipeline> packConjugatePipeline_;  // CS_PackSpectrumConjugate
         std::unique_ptr<ComputePipeline> updateSpectrumPipeline_; // CS_UpdateSpectrumForFFT
@@ -173,21 +187,42 @@ namespace SF::Engine
         std::unique_ptr<ComputePipeline> verticalFFTPipeline_;    // CS_VerticalFFT
         std::unique_ptr<ComputePipeline> assemblePipeline_;       // CS_AssembleMaps
 
-        std::unique_ptr<DescriptorSet> initSpectrumDescSet_;
-        std::unique_ptr<DescriptorSet> packConjugateDescSet_;
-        std::unique_ptr<DescriptorSet> updateSpectrumDescSet_;
-        std::unique_ptr<DescriptorSet> horizontalFFTDescSet_;
-        std::unique_ptr<DescriptorSet> verticalFFTDescSet_;
-        std::unique_ptr<DescriptorSet> assembleDescSet_;
+        std::unique_ptr<GraphBindGroup> initSpectrumSet_;
+        std::unique_ptr<GraphBindGroup> packConjugateSet_;
+        std::unique_ptr<GraphBindGroup> updateSpectrumSet_;
+        std::unique_ptr<GraphBindGroup> horizontalFFTSet_;
+        std::unique_ptr<GraphBindGroup> verticalFFTSet_;
+        std::unique_ptr<GraphBindGroup> assembleSet_;
 
-        std::unique_ptr<Image2dArray> initialSpectrumTex_; // 1024x1024x4, rgba32f
-        std::unique_ptr<Image2dArray> spectrumTex_;        // 1024x1024x8, rgba32f
-        std::unique_ptr<Image2dArray> fourierTarget_;      // 1024x1024x8, rgba32f (FFT scratch)
-        std::unique_ptr<Image2dArray> displacementTex_;    // 1024x1024x4, rgba32f
-        std::unique_ptr<Image2dArray> slopeTex_;           // 1024x1024x4, rg32f
-        std::unique_ptr<Buffer> spectrumParamsBuf_;        // 8 x SpectrumParameters, std430
+        ResourceHandle displacement_ = kInvalidResource;
+        ResourceHandle slope_        = kInvalidResource;
 
-        std::unique_ptr<OceanClipmapMesh> clipmapMesh_; // replaces mesh_
+        std::unique_ptr<OceanClipmapMesh> clipmapMesh_;
+    };
+
+    /**
+     * @brief Draws the ocean clipmap (tessellated patches, Gerstner + FFT displacement) onto "hdr", depth-tested and
+     * depth-written against "gbuf_depth" so later passes (aerial perspective, Hi-Z, SSR) see the water surface.
+     *
+     * Declare it after the deferred lighting pass (it draws over lit geometry) and before anything that should see
+     * the water in depth (atmosphere, HiZ).
+     *
+     * Descriptor layout (set 0): bind 0 frame UBO, bind 1 displacement maps, bind 2 slope maps (both combined image
+     * samplers over the layered images, linear/repeat).
+     */
+    class OceanDrawPass : public RenderPass
+    {
+    public:
+        explicit OceanDrawPass(OceanTessellationSFERenderpass &ocean);
+        ~OceanDrawPass() override = default;
+
+        void Declare(PassBuilder &b) override;
+        void Execute(PassContext &ctx) override;
+
+    private:
+        OceanTessellationSFERenderpass &ocean_;
+        std::unique_ptr<RhiRenderPipeline> pipeline_;
+        std::unique_ptr<GraphBindGroup> bindings_;
     };
 
 } // namespace SF::Engine

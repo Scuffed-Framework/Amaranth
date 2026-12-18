@@ -24,7 +24,7 @@
 // SOFTWARE.
 //
 #pragma once
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <cstddef>
 using namespace SF::Engine;
 namespace ImGradient

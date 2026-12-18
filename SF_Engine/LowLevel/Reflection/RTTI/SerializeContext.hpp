@@ -33,8 +33,7 @@
 // a second serialization backend.
 
 #include <Core/StlExtensions.hpp>
-#include <Math/Quaternion.hpp>
-#include <Math/Vector.hpp>
+#include <Math/Math.hpp>
 #include <cstdint>
 #include <memory>
 #include <string>

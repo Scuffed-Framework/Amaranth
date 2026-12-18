@@ -1,524 +1,382 @@
 #include "Shader.hpp"
+
 #include <algorithm>
 #include <fstream>
-#include <iostream>
+
+#include <Engine/Log/Log.hpp>
 
 namespace SF::Engine
 {
-    Shader::Shader(VkDevice device) : device(device) {}
+    namespace
+    {
+        // Canonical graphics stage order. Vulkan doesn't care, but a stable order keeps reflection merging
+        // (and therefore bind layouts) deterministic.
+        constexpr RHI::ShaderStage kGraphicsOrder[] = {RHI::ShaderStage::Vertex, RHI::ShaderStage::TessControl,
+                                                       RHI::ShaderStage::TessEval, RHI::ShaderStage::Geometry,
+                                                       RHI::ShaderStage::Fragment};
+
+        uint32_t VertexFormatBytes(RHI::VertexFormat f)
+        {
+            using F = RHI::VertexFormat;
+            switch (f)
+            {
+                case F::Float:
+                case F::UInt:
+                case F::SInt:
+                case F::UByte4Norm:
+                case F::UByte4:
+                case F::Half2:
+                    return 4;
+                case F::Float2:
+                case F::UInt2:
+                case F::SInt2:
+                case F::Half4:
+                    return 8;
+                case F::Float3:
+                case F::UInt3:
+                case F::SInt3:
+                    return 12;
+                case F::Float4:
+                case F::UInt4:
+                case F::SInt4:
+                    return 16;
+            }
+            return 0;
+        }
+
+        std::vector<uint32_t> ReadSpirvFile(const std::filesystem::path &path)
+        {
+            std::ifstream file(path, std::ios::ate | std::ios::binary);
+            if (!file.is_open())
+            {
+                Log::Error("Failed to open shader file: {}", path.string());
+                return {};
+            }
+            const auto fileSize = static_cast<size_t>(file.tellg());
+            std::vector<uint32_t> buffer(fileSize / sizeof(uint32_t));
+            file.seekg(0);
+            file.read(reinterpret_cast<char *>(buffer.data()), static_cast<std::streamsize>(buffer.size() * sizeof(uint32_t)));
+            return buffer;
+        }
+    } // namespace
+
+    Shader::Shader(const char *debugName) : debugName_(debugName ? debugName : "") {}
 
     Shader::~Shader() { Cleanup(); }
 
     void Shader::Cleanup()
     {
-        for (const auto &info: moduleInfos)
-        {
-            if (info.module != VK_NULL_HANDLE)
-            {
-                vkDestroyShaderModule(device, info.module, nullptr);
-            }
-        }
-        moduleInfos.clear();
+        if (RHI::HasMainDevice())
+            for (const Module &m: modules_)
+                if (m.handle)
+                    RHI::MainDevice().Destroy(m.handle);
+        modules_.clear();
+        handles_.clear();
     }
 
-    std::shared_ptr<Shader> Shader::CreateFromStages(VkDevice device, const std::vector<StageSpirv> &stages)
+    bool Shader::AddModule(std::span<const uint32_t> spirv, RHI::ShaderStage stage)
     {
-        // Canonical graphics pipeline order. Vulkan doesn't care, but a stable order keeps
-        // descriptor/push-constant reflection merging deterministic.
-        static constexpr VkShaderStageFlagBits ORDER[] = {VK_SHADER_STAGE_VERTEX_BIT,
-                                                          VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT,
-                                                          VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT,
-                                                          VK_SHADER_STAGE_GEOMETRY_BIT, VK_SHADER_STAGE_FRAGMENT_BIT};
+        if (spirv.empty())
+        {
+            Log::Error("Shader '{}': empty SPIR-V for a stage", debugName_);
+            return false;
+        }
 
-        auto shader = std::shared_ptr<Shader>(new Shader(device));
+        RHI::ShaderDesc desc;
+        desc.stage      = stage;
+        desc.bytecode   = std::as_bytes(spirv);
+        desc.entryPoint = "main";
+        desc.debugName  = debugName_.empty() ? nullptr : debugName_.c_str();
+
+        auto created = RHI::MainDevice().CreateShader(desc);
+        if (!created)
+        {
+            Log::Error("Shader '{}': module creation failed: {}", debugName_, RHI::ToString(created.error()));
+            return false;
+        }
+
+        modules_.push_back({stage, *created});
+        handles_.push_back(*created);
+        return true;
+    }
+
+    std::shared_ptr<Shader> Shader::CreateFromStages(std::span<const StageBinary> stages, const char *debugName)
+    {
+        auto shader = std::shared_ptr<Shader>(new Shader(debugName));
 
         size_t consumed = 0;
-        for (auto stage: ORDER)
+        for (const RHI::ShaderStage stage: kGraphicsOrder)
         {
-            const StageSpirv *found = nullptr;
-            for (const auto &s: stages)
+            const StageBinary *found = nullptr;
+            for (const StageBinary &s: stages)
             {
                 if (s.stage != stage)
                     continue;
                 if (found)
                 {
-                    std::cerr << "Shader::CreateFromStages: duplicate stage " << stage << std::endl;
+                    Log::Error("Shader::CreateFromStages: duplicate stage {}", static_cast<int>(stage));
                     return nullptr;
                 }
                 found = &s;
             }
             if (!found)
                 continue;
-            if (found->spirv.empty())
-            {
-                std::cerr << "Shader::CreateFromStages: empty SPIR-V for stage " << stage << std::endl;
+            if (!shader->AddModule(found->spirv, stage))
                 return nullptr;
-            }
-
-            const size_t before = shader->moduleInfos.size();
-            shader->AddShaderModule(found->spirv, stage);
-            if (shader->moduleInfos.size() == before)
-                return nullptr; // module creation failed (already logged)
-            shader->ReflectFromSPIRV(found->spirv, stage);
             ++consumed;
         }
 
         if (consumed != stages.size())
         {
-            std::cerr << "Shader::CreateFromStages: unsupported stage in graphics shader" << std::endl;
+            Log::Error("Shader::CreateFromStages: unsupported stage in graphics shader");
             return nullptr;
         }
+
+        shader->RebuildReflection();
         return shader;
     }
 
-    std::shared_ptr<Shader> Shader::CreateFromSPIRV(VkDevice device, const std::vector<uint32_t> &vertSpirv,
+    std::shared_ptr<Shader> Shader::CreateFromSPIRV(const std::vector<uint32_t> &vertSpirv,
                                                     const std::vector<uint32_t> &fragSpirv,
                                                     const std::vector<uint32_t> &tessCtrlSpirv,
                                                     const std::vector<uint32_t> &tessEvalSpirv,
-                                                    const std::vector<uint32_t> &geomSpirv)
+                                                    const std::vector<uint32_t> &geomSpirv, const char *debugName)
     {
-        std::vector<StageSpirv> stages;
-        stages.push_back({VK_SHADER_STAGE_VERTEX_BIT, vertSpirv});
+        std::vector<StageBinary> stages;
+        stages.push_back({RHI::ShaderStage::Vertex, vertSpirv});
         if (!tessCtrlSpirv.empty())
-            stages.push_back({VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT, tessCtrlSpirv});
+            stages.push_back({RHI::ShaderStage::TessControl, tessCtrlSpirv});
         if (!tessEvalSpirv.empty())
-            stages.push_back({VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT, tessEvalSpirv});
+            stages.push_back({RHI::ShaderStage::TessEval, tessEvalSpirv});
         if (!geomSpirv.empty())
-            stages.push_back({VK_SHADER_STAGE_GEOMETRY_BIT, geomSpirv});
-        stages.push_back({VK_SHADER_STAGE_FRAGMENT_BIT, fragSpirv});
-        return CreateFromStages(device, stages);
+            stages.push_back({RHI::ShaderStage::Geometry, geomSpirv});
+        stages.push_back({RHI::ShaderStage::Fragment, fragSpirv});
+        return CreateFromStages(stages, debugName);
     }
 
-    std::shared_ptr<Shader> Shader::CreateComputeFromSPIRV(VkDevice device, const std::vector<uint32_t> &computeSpirv)
+    std::shared_ptr<Shader> Shader::CreateComputeFromSPIRV(const std::vector<uint32_t> &computeSpirv,
+                                                           const char *debugName)
     {
-        auto shader = std::shared_ptr<Shader>(new Shader(device));
-
-        shader->AddShaderModule(computeSpirv, VK_SHADER_STAGE_COMPUTE_BIT);
-        shader->ReflectFromSPIRV(computeSpirv, VK_SHADER_STAGE_COMPUTE_BIT);
-
+        auto shader = std::shared_ptr<Shader>(new Shader(debugName));
+        if (!shader->AddModule(computeSpirv, RHI::ShaderStage::Compute))
+            return nullptr;
+        shader->RebuildReflection();
         return shader;
     }
 
-    std::shared_ptr<Shader> Shader::CreateFromFile(VkDevice device, const std::filesystem::path &vertPath,
+    std::shared_ptr<Shader> Shader::CreateFromFile(const std::filesystem::path &vertPath,
                                                    const std::filesystem::path &fragPath)
     {
-        auto readFile = [](const std::filesystem::path &path) -> std::vector<uint32_t>
-        {
-            std::ifstream file(path, std::ios::ate | std::ios::binary);
-            if (!file.is_open())
-            {
-                std::cerr << "Failed to open shader file: " << path << std::endl;
-                return {};
-            }
-
-            size_t fileSize = file.tellg();
-            std::vector<uint32_t> buffer(fileSize / sizeof(uint32_t));
-            file.seekg(0);
-            file.read(reinterpret_cast<char *>(buffer.data()), static_cast<signed long>(fileSize));
-            file.close();
-            return buffer;
-        };
-
-        const auto vertSpirv = readFile(vertPath);
-        const auto fragSpirv = readFile(fragPath);
-
+        const auto vertSpirv = ReadSpirvFile(vertPath);
+        const auto fragSpirv = ReadSpirvFile(fragPath);
         if (vertSpirv.empty() || fragSpirv.empty())
             return nullptr;
-
-        return CreateFromSPIRV(device, vertSpirv, fragSpirv);
+        return CreateFromSPIRV(vertSpirv, fragSpirv, {}, {}, {}, vertPath.string().c_str());
     }
 
-    void Shader::AddShaderModule(const std::vector<uint32_t> &spirv, VkShaderStageFlagBits stage)
+    void Shader::RebuildReflection()
     {
-        VkShaderModuleCreateInfo info{};
-        info.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-        info.codeSize = spirv.size() * sizeof(uint32_t);
-        info.pCode    = spirv.data();
+        uniforms_.clear();
+        uniformBlocks_.clear();
+        attributes_.clear();
+        descriptorLocations_.clear();
+        descriptorSizes_.clear();
+        descriptorTypes_.clear();
+        bindingKeys_.clear();
+        pushRange_              = {};
+        localSize_              = {0, 0, 0};
+        lastDescriptorBinding_ = 0;
 
-        VkShaderModule module;
-        VkResult result = vkCreateShaderModule(device, &info, nullptr, &module);
+        RHI::Device &dev = RHI::MainDevice();
 
-        if (result != VK_SUCCESS)
+        for (const Module &m: modules_)
         {
-            std::cerr << "Failed to create shader module! VkResult: " << result << std::endl;
-            return;
-        }
-
-        moduleInfos.push_back({module, stage});
-    }
-
-    void Shader::ReflectFromSPIRV(const std::vector<uint32_t> &spirv, VkShaderStageFlagBits stage)
-    {
-        SpvReflectShaderModule reflectModule;
-        SpvReflectResult result =
-                spvReflectCreateShaderModule(spirv.size() * sizeof(uint32_t), spirv.data(), &reflectModule);
-
-        if (result != SPV_REFLECT_RESULT_SUCCESS)
-        {
-            std::cerr << "SPIRV-Reflect failed to create shader module! Error: " << result << std::endl;
-            return;
-        }
-
-        // Reflect descriptor bindings
-        uint32_t count = 0;
-        spvReflectEnumerateDescriptorBindings(&reflectModule, &count, nullptr);
-
-        if (count > 0)
-        {
-            std::vector<SpvReflectDescriptorBinding *> bindings(count);
-            spvReflectEnumerateDescriptorBindings(&reflectModule, &count, bindings.data());
-
-            std::map<VkDescriptorType, uint32_t> descriptorPoolCounts;
-
-            for (auto *binding: bindings)
+            const RHI::ShaderReflection *r = dev.GetShaderReflection(m.handle);
+            if (!r || !r->valid)
             {
-                auto type = static_cast<VkDescriptorType>(binding->descriptor_type);
+                Log::Warning("Shader '{}': reflection unavailable for a stage; pipeline validation is skipped",
+                             debugName_);
+                continue;
+            }
 
-                // Store uniform info
-                UniformInfo info{.binding    = binding->binding,
-                                 .offset     = 0,
-                                 .size       = binding->block.size,
-                                 .type       = type,
-                                 .stageFlags = static_cast<VkShaderStageFlags>(stage),
-                                 .readOnly   = (binding->decoration_flags & SPV_REFLECT_DECORATION_NON_WRITABLE) != 0,
-                                 .writeOnly  = (binding->decoration_flags & SPV_REFLECT_DECORATION_NON_READABLE) != 0};
+            // ---- bindings -> uniforms
+            for (const RHI::ReflectedBinding &b: r->bindings)
+            {
+                uint32_t blockSize = 0;
+                for (const RHI::ReflectedBlock &blk: r->blocks)
+                    if (blk.set == b.set && blk.binding == b.binding)
+                        blockSize = blk.size;
 
-                auto it = uniforms.find(binding->name);
-                if (it != uniforms.end())
+                UniformInfo info{.binding = b.binding, .offset = 0, .size = blockSize, .type = b.type, .stages = b.stages};
+
+                auto [it, inserted] = uniforms_.try_emplace(b.name, info);
+                if (inserted)
                 {
-                    // Merge stage flags if binding already exists
-                    it->second.stageFlags |= stage;
+                    descriptorLocations_[b.name] = b.binding;
+                    descriptorSizes_[b.name]     = blockSize;
                 } else
                 {
-                    uniforms[binding->name]            = info;
-                    descriptorLocations[binding->name] = binding->binding;
-                    descriptorSizes[binding->name]     = binding->block.size;
-                    descriptorTypes[binding->binding]  = type;
+                    it->second.stages |= b.stages;
                 }
+                descriptorTypes_[b.binding] = b.type;
+                lastDescriptorBinding_      = std::max(lastDescriptorBinding_, b.binding);
+                bindingKeys_.insert((static_cast<uint64_t>(b.set) << 32) | b.binding);
+            }
 
-                // Update last descriptor binding
-                lastDescriptorBinding = std::max(lastDescriptorBinding, binding->binding);
+            // ---- uniform / storage blocks
+            for (const RHI::ReflectedBlock &blk: r->blocks)
+            {
+                const auto type = blk.type == RHI::DescriptorType::StorageBuffer ||
+                                                  blk.type == RHI::DescriptorType::StorageBufferDynamic
+                                          ? UniformBlock::Type::Storage
+                                          : UniformBlock::Type::Uniform;
 
-                // Create descriptor set layout binding
-                VkDescriptorSetLayoutBinding layoutBinding{};
-                layoutBinding.binding            = binding->binding;
-                layoutBinding.descriptorType     = type;
-                layoutBinding.descriptorCount    = binding->count;
-                layoutBinding.stageFlags         = static_cast<VkShaderStageFlags>(stage);
-                layoutBinding.pImmutableSamplers = nullptr;
-
-                // Check if binding already exists (from another stage)
-                auto bindingIt = std::ranges::find_if(descriptorBindings, [&](const VkDescriptorSetLayoutBinding &b)
-                                                      { return b.binding == layoutBinding.binding; });
-
-                if (bindingIt != descriptorBindings.end())
+                auto [it, inserted] = uniformBlocks_.try_emplace(
+                        blk.name, UniformBlock(static_cast<int32_t>(blk.binding), static_cast<int32_t>(blk.size),
+                                               blk.stages, type));
+                if (!inserted)
                 {
-                    // Merge stage flags
-                    bindingIt->stageFlags |= static_cast<VkShaderStageFlags>(stage);
+                    it->second.stages |= blk.stages;
+                    continue;
+                }
+                for (const RHI::ReflectedMember &mem: blk.members)
+                    it->second.uniforms[mem.name] = UniformInfo{.binding = 0,
+                                                                .offset  = mem.offset,
+                                                                .size    = mem.size,
+                                                                .type    = RHI::DescriptorType::UniformBuffer,
+                                                                .stages  = blk.stages};
+            }
+
+            // ---- push constants (merged range + a Push-type block so PushHandler can look members up)
+            if (r->pushConstants.size > 0)
+            {
+                if (pushRange_.size == 0)
+                {
+                    pushRange_ = r->pushConstants;
                 } else
                 {
-                    descriptorBindings.push_back(layoutBinding);
-                    IncrementDescriptorPool(descriptorPoolCounts, type);
+                    const uint32_t lo = std::min(pushRange_.offset, r->pushConstants.offset);
+                    const uint32_t hi = std::max(pushRange_.offset + pushRange_.size,
+                                                 r->pushConstants.offset + r->pushConstants.size);
+                    pushRange_.stages |= r->pushConstants.stages;
+                    pushRange_.offset = lo;
+                    pushRange_.size   = hi - lo;
                 }
 
-                // Load uniform block if it's a UBO or SSBO
-                if (binding->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_UNIFORM_BUFFER ||
-                    binding->descriptor_type == SPV_REFLECT_DESCRIPTOR_TYPE_STORAGE_BUFFER)
+                const std::string name = r->pushConstantName.empty() ? "push_constants" : r->pushConstantName;
+                auto [it, inserted]    = uniformBlocks_.try_emplace(
+                        name, UniformBlock(-1, static_cast<int32_t>(pushRange_.offset + pushRange_.size),
+                                           r->pushConstants.stages, UniformBlock::Type::Push));
+                if (inserted)
                 {
-                    LoadUniformBlock(binding->block, stage);
+                    for (const RHI::ReflectedMember &mem: r->pushConstantMembers)
+                        it->second.uniforms[mem.name] = UniformInfo{.binding = 0,
+                                                                    .offset  = mem.offset,
+                                                                    .size    = mem.size,
+                                                                    .type    = RHI::DescriptorType::UniformBuffer,
+                                                                    .stages  = r->pushConstants.stages};
+                } else
+                {
+                    it->second.stages |= r->pushConstants.stages;
+                    it->second.size = static_cast<int32_t>(pushRange_.offset + pushRange_.size);
                 }
             }
 
-            // Convert descriptor pool counts to VkDescriptorPoolSize
-            for (const auto &[type, descCount]: descriptorPoolCounts)
-            {
-                auto poolIt = std::ranges::find_if(descriptorPools,
-                                                   [type](const VkDescriptorPoolSize &p) { return p.type == type; });
+            // ---- vertex inputs
+            for (const RHI::ReflectedVertexInput &in: r->vertexInputs)
+                attributes_[in.name] = Attribute(0, static_cast<int32_t>(in.location),
+                                                 static_cast<int32_t>(VertexFormatBytes(in.format)), in.format);
 
-                if (poolIt != descriptorPools.end())
-                {
-                    poolIt->descriptorCount += descCount;
-                } else
-                {
-                    descriptorPools.push_back({.type = type, .descriptorCount = descCount});
-                }
-            }
+            // ---- compute local size
+            if (m.stage == RHI::ShaderStage::Compute)
+                localSize_ = {r->localSize[0], r->localSize[1], r->localSize[2]};
         }
-
-        // Reflect push constants
-        count = 0;
-        spvReflectEnumeratePushConstantBlocks(&reflectModule, &count, nullptr);
-
-        if (count > 0)
-        {
-            std::vector<SpvReflectBlockVariable *> blocks(count);
-            spvReflectEnumeratePushConstantBlocks(&reflectModule, &count, blocks.data());
-
-            for (auto *block: blocks)
-            {
-                // Check if this push constant range already exists
-                auto it = std::ranges::find_if(pushConstants, [&](const PushConstantRange &r)
-                                               { return r.offset == block->offset && r.size == block->size; });
-
-                if (it != pushConstants.end())
-                {
-                    // Merge stage flags for identical range
-                    it->stageFlags |= static_cast<VkShaderStageFlags>(stage);
-                } else
-                {
-                    PushConstantRange range{.offset     = block->offset,
-                                            .size       = block->size,
-                                            .stageFlags = static_cast<VkShaderStageFlags>(stage)};
-                    pushConstants.push_back(range);
-                }
-            }
-        }
-
-        // Reflect input attributes (vertex shader only)
-        if (stage == VK_SHADER_STAGE_VERTEX_BIT)
-        {
-            count = 0;
-            spvReflectEnumerateInputVariables(&reflectModule, &count, nullptr);
-
-            if (count > 0)
-            {
-                std::vector<SpvReflectInterfaceVariable *> inputVars(count);
-                spvReflectEnumerateInputVariables(&reflectModule, &count, inputVars.data());
-
-                for (auto *var: inputVars)
-                {
-                    if (var->built_in != -1) // Skip built-ins
-                        continue;
-
-                    Attribute attr(0, static_cast<int32_t>(var->location),
-                                   static_cast<int32_t>(var->numeric.scalar.width) / 8,
-                                   static_cast<VkFormat>(var->format));
-                    attributes[var->name] = attr;
-
-                    VkVertexInputAttributeDescription attrDesc{};
-                    attrDesc.location = var->location;
-                    attrDesc.binding  = 0; // Default binding
-                    attrDesc.format   = static_cast<VkFormat>(var->format);
-                    attrDesc.offset   = 0; // Will be calculated based on layout
-                    attributeDescriptions.push_back(attrDesc);
-                }
-            }
-        }
-
-        spvReflectDestroyShaderModule(&reflectModule);
     }
 
-    void Shader::LoadUniformBlock(const SpvReflectBlockVariable &block, VkShaderStageFlagBits stage)
+    RHI::RhiShader Shader::GetHandle(RHI::ShaderStage stage) const
     {
-        UniformBlock uniformBlock;
-        uniformBlock.binding    = -1; // Will be set by descriptor binding
-        uniformBlock.size       = static_cast<int32_t>(block.size);
-        uniformBlock.stageFlags = static_cast<VkShaderStageFlags>(stage); // MSVC BS DETECTED
-        uniformBlock.type       = UniformBlock::Type::Uniform;
-
-        // Load members
-        for (uint32_t i = 0; i < block.member_count; ++i)
-        {
-            const auto &member = block.members[i];
-            UniformInfo memberInfo{.binding    = 0,
-                                   .offset     = member.offset,
-                                   .size       = member.size,
-                                   .type       = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER,
-                                   .stageFlags = static_cast<VkShaderStageFlags>(stage),
-                                   .readOnly   = false,
-                                   .writeOnly  = false};
-            uniformBlock.uniforms[member.name] = memberInfo;
-        }
-
-        uniformBlocks[block.name] = uniformBlock;
+        for (const Module &m: modules_)
+            if (m.stage == stage)
+                return m.handle;
+        return {};
     }
 
-    void Shader::IncrementDescriptorPool(std::map<VkDescriptorType, uint32_t> &poolCounts, VkDescriptorType type)
+    bool Shader::HasStage(RHI::ShaderStage stage) const
     {
-        poolCounts[type]++;
-    }
-
-    std::vector<VkPipelineShaderStageCreateInfo> Shader::GetPipelineStages() const
-    {
-        std::vector<VkPipelineShaderStageCreateInfo> stages;
-        stages.reserve(moduleInfos.size());
-
-        for (const auto &info: moduleInfos)
-        {
-            VkPipelineShaderStageCreateInfo stageInfo{};
-            stageInfo.sType               = VK_STRUCTURE_TYPE_PIPELINE_SHADER_STAGE_CREATE_INFO;
-            stageInfo.stage               = info.stage;
-            stageInfo.module              = info.module;
-            stageInfo.pName               = "main";
-            stageInfo.pSpecializationInfo = nullptr;
-            stages.push_back(stageInfo);
-        }
-
-        return stages;
-    }
-
-    VkDescriptorSetLayout Shader::CreateDescriptorSetLayout() const
-    {
-        if (descriptorBindings.empty())
-            return VK_NULL_HANDLE;
-
-        VkDescriptorSetLayoutCreateInfo layoutInfo{};
-        layoutInfo.sType        = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
-        layoutInfo.bindingCount = static_cast<uint32_t>(descriptorBindings.size());
-        layoutInfo.pBindings    = descriptorBindings.data();
-
-        VkDescriptorSetLayout layout;
-        VkResult result = vkCreateDescriptorSetLayout(device, &layoutInfo, nullptr, &layout);
-
-        if (result != VK_SUCCESS)
-        {
-            std::cerr << "Failed to create descriptor set layout! Error: " << result << std::endl;
-            return VK_NULL_HANDLE;
-        }
-
-        return layout;
-    }
-
-    std::vector<VkPushConstantRange> Shader::GetPushConstantRanges() const
-    {
-        std::vector<VkPushConstantRange> ranges;
-        ranges.reserve(pushConstants.size());
-
-        for (const auto &pc: pushConstants)
-        {
-            VkPushConstantRange range{};
-            range.stageFlags = pc.stageFlags;
-            range.offset     = pc.offset;
-            range.size       = pc.size;
-            ranges.push_back(range);
-        }
-
-        return ranges;
+        return std::ranges::any_of(modules_, [stage](const Module &m) { return m.stage == stage; });
     }
 
     std::optional<uint32_t> Shader::GetDescriptorLocation(const std::string &name) const
     {
-        auto it = descriptorLocations.find(name);
-        if (it != descriptorLocations.end())
-            return it->second;
-        return std::nullopt;
+        auto it = descriptorLocations_.find(name);
+        return it != descriptorLocations_.end() ? std::optional(it->second) : std::nullopt;
     }
 
     std::optional<uint32_t> Shader::GetDescriptorSize(const std::string &name) const
     {
-        auto it = descriptorSizes.find(name);
-        if (it != descriptorSizes.end())
-            return it->second;
-        return std::nullopt;
+        auto it = descriptorSizes_.find(name);
+        return it != descriptorSizes_.end() ? std::optional(it->second) : std::nullopt;
     }
 
     std::optional<UniformInfo> Shader::GetUniform(const std::string &name) const
     {
-        auto it = uniforms.find(name);
-        if (it != uniforms.end())
-            return it->second;
-        return std::nullopt;
+        auto it = uniforms_.find(name);
+        return it != uniforms_.end() ? std::optional(it->second) : std::nullopt;
     }
 
     std::optional<Shader::UniformBlock> Shader::GetUniformBlock(const std::string &name) const
     {
-        auto it = uniformBlocks.find(name);
-        if (it != uniformBlocks.end())
-            return it->second;
-        return std::nullopt;
+        auto it = uniformBlocks_.find(name);
+        return it != uniformBlocks_.end() ? std::optional(it->second) : std::nullopt;
     }
 
     std::optional<Shader::Attribute> Shader::GetAttribute(const std::string &name) const
     {
-        auto it = attributes.find(name);
-        if (it != attributes.end())
-            return it->second;
-        return std::nullopt;
+        auto it = attributes_.find(name);
+        return it != attributes_.end() ? std::optional(it->second) : std::nullopt;
     }
 
-    std::optional<VkDescriptorType> Shader::GetDescriptorType(uint32_t location) const
+    std::optional<RHI::DescriptorType> Shader::GetDescriptorType(uint32_t binding) const
     {
-        auto it = descriptorTypes.find(location);
-        if (it != descriptorTypes.end())
-            return it->second;
-        return std::nullopt;
+        auto it = descriptorTypes_.find(binding);
+        return it != descriptorTypes_.end() ? std::optional(it->second) : std::nullopt;
     }
 
-    bool Shader::HasStage(VkShaderStageFlagBits stage) const
+    bool Shader::HasBinding(uint32_t set, uint32_t binding) const
     {
-        return std::ranges::any_of(moduleInfos, [stage](const ModuleInfo &info) { return info.stage == stage; });
+        return bindingKeys_.contains((static_cast<uint64_t>(set) << 32) | binding);
     }
 
-    void Shader::Reload(const std::vector<uint32_t> &newSpirv, VkShaderStageFlagBits stage)
+    bool Shader::Reload(std::span<const uint32_t> newSpirv, RHI::ShaderStage stage)
     {
-        for (auto &info: moduleInfos)
+        auto it = std::ranges::find_if(modules_, [stage](const Module &m) { return m.stage == stage; });
+        if (it == modules_.end())
         {
-            if (info.stage == stage)
-            {
-                vkDestroyShaderModule(device, info.module, nullptr);
-
-                VkShaderModuleCreateInfo createInfo{};
-                createInfo.sType    = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
-                createInfo.codeSize = newSpirv.size() * sizeof(uint32_t);
-                createInfo.pCode    = newSpirv.data();
-
-                VkResult result = vkCreateShaderModule(device, &createInfo, nullptr, &info.module);
-
-                if (result != VK_SUCCESS)
-                {
-                    std::cerr << "Failed to reload shader module! Error: " << result << std::endl;
-                    return;
-                }
-
-                // Clear and rebuild reflection data
-                uniforms.clear();
-                uniformBlocks.clear();
-                attributes.clear();
-                pushConstants.clear();
-                descriptorBindings.clear();
-                descriptorPools.clear();
-                descriptorLocations.clear();
-                descriptorSizes.clear();
-                descriptorTypes.clear();
-                lastDescriptorBinding = 0;
-
-                // Re-reflect all stages
-                for (const auto &moduleInfo: moduleInfos)
-                {
-                    // Note: You'll need to store original SPIRV to re-reflect properly
-                    // This is a simplified version
-                    ReflectFromSPIRV(newSpirv, moduleInfo.stage);
-                }
-
-                std::cout << "Shader stage reloaded successfully!" << std::endl;
-                break;
-            }
+            Log::Error("Shader '{}': reload of a stage this shader doesn't have", debugName_);
+            return false;
         }
-    }
 
-    VkFormat Shader::GlTypeToVk(int32_t type)
-    {
-        // Map common GL types to Vulkan formats
-        switch (type)
+        RHI::ShaderDesc desc;
+        desc.stage      = stage;
+        desc.bytecode   = std::as_bytes(newSpirv);
+        desc.entryPoint = "main";
+        desc.debugName  = debugName_.empty() ? nullptr : debugName_.c_str();
+
+        auto created = RHI::MainDevice().CreateShader(desc);
+        if (!created)
         {
-            case 0x1406:
-                return VK_FORMAT_R32_SFLOAT; // GL_FLOAT
-            case 0x8B50:
-                return VK_FORMAT_R32G32_SFLOAT; // GL_FLOAT_VEC2
-            case 0x8B51:
-                return VK_FORMAT_R32G32B32_SFLOAT; // GL_FLOAT_VEC3
-            case 0x8B52:
-                return VK_FORMAT_R32G32B32A32_SFLOAT; // GL_FLOAT_VEC4
-            case 0x1404:
-                return VK_FORMAT_R32_SINT; // GL_INT
-            case 0x8B53:
-                return VK_FORMAT_R32G32_SINT; // GL_INT_VEC2
-            case 0x8B54:
-                return VK_FORMAT_R32G32B32_SINT; // GL_INT_VEC3
-            case 0x8B55:
-                return VK_FORMAT_R32G32B32A32_SINT; // GL_INT_VEC4
-            default:
-                return VK_FORMAT_UNDEFINED;
+            Log::Error("Shader '{}': reload failed: {}", debugName_, RHI::ToString(created.error()));
+            return false;
         }
+
+        RHI::MainDevice().Destroy(it->handle); // deferred: safe while frames are in flight
+        it->handle = *created;
+
+        handles_.clear();
+        for (const Module &m: modules_)
+            handles_.push_back(m.handle);
+
+        RebuildReflection();
+        return true;
     }
 } // namespace SF::Engine

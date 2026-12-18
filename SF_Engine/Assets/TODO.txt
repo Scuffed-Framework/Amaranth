@@ -1,0 +1,2 @@
+TODO:
+- Asset importation goes in the Editor, this should just be registration and EBML loading.

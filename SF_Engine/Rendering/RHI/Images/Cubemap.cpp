@@ -1,186 +1,52 @@
-#include <cstring>
-
-#include <Assets/Bitmaps/Bitmap.hpp>
-#include <Rendering/RenderSystem.hpp>
-#include <utility>
 #include "Image.hpp"
 
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wmissing-field-initializers"
 namespace SF::Engine
 {
-    Cubemap::Cubemap(std::filesystem::path filename, std::string fileSuffix, VkFilter filter,
-                     VkSamplerAddressMode addressMode, bool anisotropic, bool mipmap) :
-        Image(filter, addressMode, VK_SAMPLE_COUNT_1_BIT, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-              VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-              VK_FORMAT_R8G8B8A8_UNORM, 1, 6, {0, 0, 1}),
-        filename(std::move(filename)), fileSuffix(std::move(fileSuffix))
+    namespace
     {
-        Image::anisotropic = anisotropic;
-        Image::mipmap      = mipmap;
-        Load();
-    }
+        constexpr RHI::ImageUsageFlags kCubeUsage =
+                RHI::ImageUsageFlags::TransferSrc | RHI::ImageUsageFlags::TransferDst | RHI::ImageUsageFlags::Sampled;
 
-    Cubemap::Cubemap(const UVec2 &extent, VkFormat format, VkImageLayout layout, VkImageUsageFlags usage,
-                     VkFilter filter, VkSamplerAddressMode addressMode, VkSampleCountFlagBits samples, bool anisotropic,
-                     bool mipmap) :
-        Image(filter, addressMode, samples, layout,
-              usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-              format, 1, 6, {extent.x, extent.y, 1}),
-        components(4)
-    {
-        Image::anisotropic = anisotropic;
-        Image::mipmap      = mipmap;
-        Load();
-    }
-
-    Cubemap::Cubemap(std::unique_ptr<Bitmap> &&bitmap, VkFormat format, VkImageLayout layout, VkImageUsageFlags usage,
-                     VkFilter filter, VkSamplerAddressMode addressMode, VkSampleCountFlagBits samples, bool anisotropic,
-                     bool mipmap) :
-        Image(filter, addressMode, samples, layout,
-              usage | VK_IMAGE_USAGE_TRANSFER_SRC_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT | VK_IMAGE_USAGE_SAMPLED_BIT,
-              format, 1, 6, {bitmap->GetSize().x, bitmap->GetSize().y, 1}),
-        components(bitmap->GetBytesPerPixel())
-    {
-        Image::anisotropic = anisotropic;
-        Image::mipmap      = mipmap;
-        Load(std::move(bitmap));
-    }
-
-    std::unique_ptr<Bitmap> Cubemap::GetBitmap(uint32_t mipLevel) const
-    {
-        auto size     = UVec2(extent.x, extent.y) >> mipLevel;
-        auto sizeSide = size.x * size.y * components;
-        auto bitmap   = std::make_unique<Bitmap>(UVec2(size.x, size.y * arrayLayers), components);
-        auto offset   = bitmap->GetData().get();
-
-        for (uint32_t i = 0; i < 6; i++)
+        RHI::ImageDesc PrepareCube(RHI::ImageDesc d)
         {
-            auto bitmapSide = Image::GetBitmap(mipLevel, i);
-            std::memcpy(offset, bitmapSide->GetData().get(), sizeSide);
-            offset += sizeSide;
+            d.type        = RHI::ImageType::Cube;
+            d.extent.z    = 1;
+            d.arrayLayers = 6;
+            d.usage       = d.usage | kCubeUsage;
+            return d;
         }
+    } // namespace
 
-        return bitmap;
+    Cubemap::Cubemap(const RHI::ImageDesc &desc, RHI::ImageFilter filter, RHI::SamplerAddressMode addressMode,
+                     RHI::ImageLayout layout) : Image(PrepareCube(desc), filter, addressMode, layout)
+    {
     }
 
-    void Cubemap::SetPixels(const uint8_t *pixels, uint32_t layerCount, uint32_t baseArrayLayer)
-    {
-        VkDeviceSize bufferSize = extent.x * extent.y * components * arrayLayers;
-
-        // Create staging buffer with VMA
-        VkBufferCreateInfo bufferInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-        bufferInfo.size               = bufferSize;
-        bufferInfo.usage              = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-        VmaAllocationCreateInfo allocInfo = {};
-        allocInfo.usage                   = VMA_MEMORY_USAGE_CPU_ONLY;
-
-        VkBuffer stagingBuffer;
-        VmaAllocation stagingAllocation;
-        vmaCreateBuffer(*RenderSystem::Get()->GetAllocator(), &bufferInfo, &allocInfo, &stagingBuffer,
-                        &stagingAllocation, nullptr);
-
-        // Map and copy data
-        void *data;
-        vmaMapMemory(*RenderSystem::Get()->GetAllocator(), stagingAllocation, &data);
-        std::memcpy(data, pixels, bufferSize);
-        vmaUnmapMemory(*RenderSystem::Get()->GetAllocator(), stagingAllocation);
-
-        // Copy to image
-        CopyBufferToImage(stagingBuffer, image, extent, layerCount, baseArrayLayer);
-
-        // Cleanup
-        vmaDestroyBuffer(*RenderSystem::Get()->GetAllocator(), stagingBuffer, stagingAllocation);
-    }
-
-    void Cubemap::Load(std::unique_ptr<Bitmap> loadBitmap)
-    {
-        if (!filename.empty() && !loadBitmap)
-        {
-            uint8_t *offset = nullptr;
-
-            for (const auto &side: fileSides)
-            {
-                Bitmap bitmapSide(filename / (side + fileSuffix));
-                auto lengthSide = bitmapSide.GetLength();
-
-                if (!loadBitmap)
+    Cubemap::Cubemap(const Ui32Vec2 &extent, RHI::ImageFormat format, RHI::ImageLayout layout,
+                     RHI::ImageUsageFlags usage, RHI::ImageFilter filter, RHI::SamplerAddressMode addressMode,
+                     uint32_t samples, bool anisotropic, bool mipmap) :
+        Cubemap(
+                [&]
                 {
-                    loadBitmap = std::make_unique<Bitmap>(std::make_unique<uint8_t[]>(lengthSide * arrayLayers),
-                                                          bitmapSide.GetSize(), bitmapSide.GetBytesPerPixel());
-                    offset     = loadBitmap->GetData().get();
-                }
+                    RHI::ImageDesc d;
+                    d.extent      = {extent.x, extent.y, 1};
+                    d.format      = format;
+                    d.usage       = usage;
+                    d.samples     = samples;
+                    d.mipLevels   = mipmap ? Image::GetMipLevels({extent.x, extent.y, 1}) : 1;
+                    d.anisotropic = anisotropic;
+                    return d;
+                }(),
+                filter, addressMode, layout)
+    {
+    }
 
-                std::memcpy(offset, bitmapSide.GetData().get(), lengthSide);
-                offset += lengthSide;
-            }
-
-            extent     = {loadBitmap->GetSize().y, loadBitmap->GetSize().y, 1};
-            components = loadBitmap->GetBytesPerPixel();
-        }
-
-        if (extent.x == 0 || extent.y == 0)
-        {
-            return;
-        }
-
-        mipLevels = mipmap ? GetMipLevels(extent) : 1;
-
-        CreateImage(image, allocation, extent, format, samples, VK_IMAGE_TILING_OPTIMAL, usage,
-                    VMA_MEMORY_USAGE_GPU_ONLY, mipLevels, arrayLayers, VK_IMAGE_TYPE_2D);
-        CreateImageSampler(sampler, filter, addressMode, anisotropic, mipLevels);
-        CreateImageView(image, view, VK_IMAGE_VIEW_TYPE_CUBE, format, VK_IMAGE_ASPECT_COLOR_BIT, mipLevels, 0,
-                        arrayLayers, 0);
-
-        if (loadBitmap || mipmap)
-        {
-            TransitionImageLayout(image, VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                  VK_IMAGE_ASPECT_COLOR_BIT, mipLevels, 0, arrayLayers, 0);
-        }
-
-        if (loadBitmap)
-        {
-            VkDeviceSize bufferSize = loadBitmap->GetLength() * arrayLayers;
-
-            // Create staging buffer with VMA
-            VkBufferCreateInfo bufferInfo = {VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO};
-            bufferInfo.size               = bufferSize;
-            bufferInfo.usage              = VK_BUFFER_USAGE_TRANSFER_SRC_BIT;
-
-            VmaAllocationCreateInfo allocInfo = {};
-            allocInfo.usage                   = VMA_MEMORY_USAGE_CPU_ONLY;
-
-            VkBuffer stagingBuffer;
-            VmaAllocation stagingAllocation;
-            vmaCreateBuffer(*RenderSystem::Get()->GetAllocator(), &bufferInfo, &allocInfo, &stagingBuffer,
-                            &stagingAllocation, nullptr);
-
-            // Map and copy data
-            void *data;
-            vmaMapMemory(*RenderSystem::Get()->GetAllocator(), stagingAllocation, &data);
-            std::memcpy(data, loadBitmap->GetData().get(), bufferSize);
-            vmaUnmapMemory(*RenderSystem::Get()->GetAllocator(), stagingAllocation);
-
-            // Copy to image
-            CopyBufferToImage(stagingBuffer, image, extent, arrayLayers, 0);
-
-            // Cleanup
-            vmaDestroyBuffer(*RenderSystem::Get()->GetAllocator(), stagingBuffer, stagingAllocation);
-        }
-
-        if (mipmap)
-        {
-            CreateMipmaps(image, extent, format, layout, mipLevels, 0, arrayLayers);
-        } else if (loadBitmap)
-        {
-            TransitionImageLayout(image, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, layout, VK_IMAGE_ASPECT_COLOR_BIT,
-                                  mipLevels, 0, arrayLayers, 0);
-        } else
-        {
-            TransitionImageLayout(image, VK_IMAGE_LAYOUT_UNDEFINED, layout, VK_IMAGE_ASPECT_COLOR_BIT, mipLevels, 0,
-                                  arrayLayers, 0);
-        }
+    void Cubemap::SetPixels(const uint8_t *pixels, uint32_t layerCount, uint32_t baseArrayLayer) const
+    {
+        if (layerCount == 0)
+            layerCount = description.arrayLayers;
+        const size_t bytes =
+                static_cast<size_t>(description.extent.x) * description.extent.y * description.components * layerCount;
+        UploadLayers(std::span(reinterpret_cast<const std::byte *>(pixels), bytes), layerCount, baseArrayLayer);
     }
 } // namespace SF::Engine
-#pragma GCC diagnostic pop

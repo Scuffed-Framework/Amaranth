@@ -1,26 +1,21 @@
 #pragma once
 
+#include <Assets/ResourceFiles/ResourceSystem.hpp>
 #include <LowLevel/LayerStack/LayerStack.hpp>
-#include "Application/Application.hpp"
-#include "Log/Log.hpp"
-#include "Module.hpp"
-
-#include <3rdPartyLibs/Rocket.hpp>
 #include <Math/Time.hpp>
 #include <Networking/URL.hpp>
+#include <Platform/Threading/ThreadPool.hpp>
 #include <Scene/Scene.hpp>
 #include <Scene/SceneLoading.hpp>
-#include <cstdint>
+
 #include <map>
 #include <string>
-#include <string_view>
-
-#include <Platform/Threading/ThreadPool.hpp>
 
 #include <Platform/PlatformIncludes.hpp>
-#include "Configuration.hpp"
+#include "Application/Application.hpp"
 #include "InitGame/AppInfo.hpp"
 #include "InitGame/GameInstance.hpp"
+#include "Module.hpp"
 #include "VersionSemantic.hpp"
 
 
@@ -57,8 +52,8 @@ namespace SF::Engine
         /**
          * Boots the engine on its own: creates and initializes every module (window manager,
          * render system, scene manager, ...). It knows nothing about any game or editor yet.
-         * Afterwards attach an {@link Application} with SetApplication() and call
-         * {@link Engine#Run @endlink. Normally you don't do this by hand, RunEngine() does it.
+         * Afterward attach an {@link Application @endlink} with SetApplication() and call
+         * {@link Engine#Run @endlink}. Normally you don't do this by hand, RunEngine() does it.
          * @param argv0 The first argument passed to main.
          * @param moduleFilter A filter for blacklisting/whitelisting modules.
          */
@@ -110,9 +105,9 @@ namespace SF::Engine
 
         /**
          * Sets the fps limit. -1 disables limits.
-         * @param fpsLimit The new frame per second limit.
+         * @param limit The new frame per second limit.
          */
-        void SetFpsLimit(float fpsLimit) { this->fpsLimit = fpsLimit; }
+        void SetFpsLimit(const float limit) { this->fpsLimit = limit; }
 
         /**
          * Gets if the engine is running.
@@ -275,6 +270,12 @@ namespace SF::Engine
 
     public:
         [[nodiscard]] GameInstance *GetGameInstance() const { return gameInstance.get(); }
+
+    protected:
+        std::unique_ptr<ResourceSystem> resourceSystem;
+
+    public:
+        [[nodiscard]] ResourceSystem *GetResourceSystem() const { return resourceSystem.get(); }
     };
 
     inline std::filesystem::path GetEngineRootPath() { return GetExecutablePath(); }

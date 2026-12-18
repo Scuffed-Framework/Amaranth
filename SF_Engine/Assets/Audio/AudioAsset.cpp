@@ -6,8 +6,6 @@
 // supported extension is registered in any build that has audio import.
 #include <Assets/Audio/Flac/FlacSoundBuffer.hpp>
 #include <Assets/Audio/Mpeg/Mp3SoundBuffer.hpp>
-#include <Assets/Audio/Ogg/OggSoundBuffer.hpp>
-#include <Assets/Audio/Opus/OpusSoundBuffer.hpp>
 #include <Assets/Audio/Wav/WaveSoundBuffer.hpp>
 
 #ifdef _PLATFORM_MACOS

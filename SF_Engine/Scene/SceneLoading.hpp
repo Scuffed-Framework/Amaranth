@@ -1,7 +1,8 @@
+#pragma once
+#include <Networking/URL.hpp>
 #include <memory>
 #include <string>
 #include "Scene.hpp"
-#include <Networking/URL.hpp>
 
 namespace SF::Engine
 {

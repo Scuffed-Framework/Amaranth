@@ -197,7 +197,7 @@ namespace SF::Engine
 
         std::string Base64Encode(const uint8_t *data, size_t len)
         {
-            static const char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+            static constexpr char table[] = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             std::string out;
             out.reserve(((len + 2) / 3) * 4);
             size_t i = 0;
@@ -231,8 +231,8 @@ namespace SF::Engine
         // Minimal uncompressed 32bpp top-down BMP encoder.
         std::vector<uint8_t> EncodeBmp(const uint8_t *rgba, int width, int height)
         {
-            const uint32_t headerSize = 14 + 40;
-            const uint32_t imageSize  = static_cast<uint32_t>(width) * height * 4;
+            constexpr uint32_t headerSize = 14 + 40;
+            const uint32_t imageSize      = static_cast<uint32_t>(width) * height * 4;
             std::vector<uint8_t> out(headerSize + imageSize);
             auto put16 = [&](size_t off, uint16_t v) { memcpy(out.data() + off, &v, 2); };
             auto put32 = [&](size_t off, uint32_t v) { memcpy(out.data() + off, &v, 4); };
@@ -306,11 +306,11 @@ namespace SF::Engine
         os << "</svg>\n";
     }
 
-    void SvgDocument::Write(const std::filesystem::path &filename) const
+    void SvgDocument::Write(const File &filename) const
     {
-        std::ofstream file(filename);
+        std::ofstream file(filename.GetFullPath());
         if (!file)
-            throw std::runtime_error("Failed to open " + filename.string());
+            throw std::runtime_error("Failed to open " + filename.GetName());
         Write(file);
     }
 
@@ -347,15 +347,15 @@ namespace SF::Engine
             } else if (size.x > 0)
             {
                 pixelW = static_cast<int>(size.x);
-                pixelH = std::max(1, static_cast<int>(round(size.x * docHeight / docWidth)));
+                pixelH = std::max(1, static_cast<int>(std::round(size.x * docHeight / docWidth)));
             } else if (size.y > 0)
             {
                 pixelH = static_cast<int>(size.y);
-                pixelW = std::max(1, static_cast<int>(round(size.y * docWidth / docHeight)));
+                pixelW = std::max(1, static_cast<int>(std::round(size.y * docWidth / docHeight)));
             } else
             {
-                pixelW = std::max(1, static_cast<int>(round(docWidth)));
-                pixelH = std::max(1, static_cast<int>(round(docHeight)));
+                pixelW = std::max(1, static_cast<int>(std::round(docWidth)));
+                pixelH = std::max(1, static_cast<int>(std::round(docHeight)));
             }
 
             SurfacePtr surface(
@@ -370,22 +370,23 @@ namespace SF::Engine
             plutovg_convert_argb_to_rgba(pixelData.get(), plutovg_surface_get_data(surface.get()), pixelW, pixelH,
                                          plutovg_surface_get_stride(surface.get()));
 
-            bitmap.SetSize(Ui32Vec2{static_cast<uint32_t>(pixelW), static_cast<uint32_t>(pixelH)});
-            bitmap.SetFormat(PixelFormat::RGBA8);
+            bitmap.SetSize(Ui32Vec3{static_cast<uint32_t>(pixelW), static_cast<uint32_t>(pixelH), 1});
+            bitmap.SetFormat(RHI::ImageFormat::RGBA8Unorm);
             bitmap.SetData(std::move(pixelData));
         }
     } // namespace
 
-    void BitmapSvg::Load(Bitmap &bitmap, const std::filesystem::path &filename)
+    bool BitmapSvg::Load(Bitmap &bitmap, const File &filename)
     {
-        std::ifstream file(filename, std::ios::binary);
+        std::ifstream file(filename.GetFullPath(), std::ios::binary);
         if (!file)
-            throw std::runtime_error("BitmapSvg::Load: failed to open " + filename.string());
+            throw std::runtime_error("BitmapSvg::Load: failed to open " + filename.GetName());
         // Must outlive `doc`: plutosvg references this buffer without copying it.
         const std::string xml((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
 
-        RasterizeSvg(bitmap, xml, {0, 0}, filename.string());
+        RasterizeSvg(bitmap, xml, {0, 0}, filename.GetName());
         bitmap.SetFilename(filename);
+        return true;
     }
 
     void BitmapSvg::LoadFromMemory(Bitmap &bitmap, std::string_view svg, Ui32Vec2 size)
@@ -393,7 +394,7 @@ namespace SF::Engine
         RasterizeSvg(bitmap, svg, {size.x, size.y}, "<memory>");
     }
 
-    void BitmapSvg::Write(const Bitmap &bitmap, const std::filesystem::path &filename)
+    void BitmapSvg::Write(const Bitmap &bitmap, const File &filename)
     {
         const Ui32Vec2 &size = bitmap.GetSize();
         uint32_t w = size.x, h = size.y;
@@ -434,9 +435,9 @@ namespace SF::Engine
         std::vector<uint8_t> bmp = EncodeBmp(rgba.data(), static_cast<int>(w), static_cast<int>(h));
         std::string b64          = Base64Encode(bmp.data(), bmp.size());
 
-        std::ofstream file(filename, std::ios::out | std::ios::trunc);
+        std::ofstream file(filename.GetFullPath(), std::ios::out | std::ios::trunc);
         if (!file)
-            throw std::runtime_error("BitmapSvg::Write: failed to open " + filename.string());
+            throw std::runtime_error("BitmapSvg::Write: failed to open " + filename.GetName());
 
         file << R"(<?xml version="1.0" encoding="UTF-8"?>)" << '\n';
         file << std::format(

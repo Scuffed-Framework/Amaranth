@@ -1,118 +1,75 @@
 #include "ClusterCullSFERenderpass.hpp"
-#include <Rendering/RenderSystem.hpp>
+
+#include <Rendering/RHI/Descriptors/BindGroupBuilder.hpp>
+#include <Rendering/SharedSamplers.hpp>
+
 #include "LightingTypes.hpp"
 
 namespace SF::Engine
 {
-    static VkWriteDescriptorSet CullUBO(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
+    ClusterCullSFERenderpass::ClusterCullSFERenderpass(LightManager &lm) : lm_(lm)
     {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet CullSSBO(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
+        buildPipeline_ = std::make_unique<ComputePipeline>("Shaders/Lighting/ClusterBuild.shader"_asset);
+        cullPipeline_  = std::make_unique<ComputePipeline>("Shaders/Lighting/ClusterCull.shader"_asset);
 
-    ClusterCullSFERenderpass::ClusterCullSFERenderpass(Pipeline::Stage stage, LightManager &lm) :
-        EngineRenderpass(stage), lm_(lm)
-    {
-        buildPipeline_ = std::make_unique<ComputePipeline>("Shaders/Lighting/ClusterBuild.shader");
-        cullPipeline_  = std::make_unique<ComputePipeline>("Shaders/Lighting/ClusterCull.shader");
-
-        buildDescSet_ = std::make_unique<DescriptorSet>(*buildPipeline_);
-        cullDescSet_  = std::make_unique<DescriptorSet>(*cullPipeline_);
+        buildGroup_ = std::make_unique<BindGroup>(*buildPipeline_);
+        cullGroup_  = std::make_unique<BindGroup>(*cullPipeline_);
 
         // ClusterBuild: bind=0 frame UBO, bind=1 cluster SSBO
+        BindGroupWriteBuilder(*buildGroup_, *buildPipeline_)
+                .Buffer(0, lm_.GetFrameUBO())
+                .Buffer(1, lm_.GetClusterSSBO())
+                .Build()
+                .Apply();
+
+        // ClusterCull: bind=0 frame, bind=1 lights, bind=2 clusters, bind=3 lightLists, bind=4 indices
+        BindGroupWriteBuilder(*cullGroup_, *cullPipeline_)
+                .Buffer(0, lm_.GetFrameUBO())
+                .Buffer(1, lm_.GetLightSSBO())
+                .Buffer(2, lm_.GetClusterSSBO())
+                .Buffer(3, lm_.GetLightListSSBO())
+                .Buffer(4, lm_.GetLightIndexSSBO())
+                .Build()
+                .Apply();
+    }
+
+    void ClusterCullSFERenderpass::Declare(PassBuilder &b)
+    {
+        // Output lives in buffers the graph doesn't see; keep the pass alive regardless.
+        b.SideEffect();
+    }
+
+    void ClusterCullSFERenderpass::Execute(PassContext &ctx)
+    {
+        RHI::CommandList &cmd = ctx.Cmd();
+
+        using S                  = RHI::ResourceState;
+        const auto memoryBarrier = [&cmd](const S before, const S after)
         {
-            VkDescriptorBufferInfo fi{lm_.GetFrameUBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-            VkDescriptorBufferInfo ci{lm_.GetClusterSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-            DescriptorSet::Update({CullUBO(buildDescSet_->GetDescriptorSet(), 0, &fi),
-                                   CullSSBO(buildDescSet_->GetDescriptorSet(), 1, &ci)});
-        }
+            const RHI::MemoryBarrier mb{before, after};
+            cmd.Barrier({}, {}, std::span(&mb, 1));
+        };
 
-        // ClusterCull: bind=0 frame, bind=1 lights, bind=2 clusters,
-        //              bind=3 lightLists, bind=4 indices
-        {
-            VkDescriptorBufferInfo fi{lm_.GetFrameUBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-            VkDescriptorBufferInfo li{lm_.GetLightSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-            VkDescriptorBufferInfo ci{lm_.GetClusterSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-            VkDescriptorBufferInfo ls{lm_.GetLightListSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-            VkDescriptorBufferInfo ix{lm_.GetLightIndexSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-            DescriptorSet::Update({
-                    CullUBO(cullDescSet_->GetDescriptorSet(), 0, &fi),
-                    CullSSBO(cullDescSet_->GetDescriptorSet(), 1, &li),
-                    CullSSBO(cullDescSet_->GetDescriptorSet(), 2, &ci),
-                    CullSSBO(cullDescSet_->GetDescriptorSet(), 3, &ls),
-                    CullSSBO(cullDescSet_->GetDescriptorSet(), 4, &ix),
-            });
-        }
-    }
+        // Last frame's lighting passes read these buffers in fragment shaders; don't overwrite them underneath.
+        memoryBarrier(S::ShaderResource, S::UnorderedAccess);
 
-    void ClusterCullSFERenderpass::InsertComputeToComputeBarrier(const CommandBuffer &commandBuffer) const
-    {
-        VkMemoryBarrier b{};
-        b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                             0, 1, &b, 0, nullptr, 0, nullptr);
-    }
-
-    void ClusterCullSFERenderpass::InsertComputeToFragmentBarrier(const CommandBuffer &commandBuffer) const
-    {
-        // Ensure light index + list SSBOs are visible to the fragment shader
-        VkMemoryBarrier b{};
-        b.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-        b.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-        b.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-        vkCmdPipelineBarrier(commandBuffer, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                             0, 1, &b, 0, nullptr, 0, nullptr);
-    }
-
-    void ClusterCullSFERenderpass::DispatchBuild(const CommandBuffer &commandBuffer)
-    {
-        buildPipeline_->BindPipeline(commandBuffer);
-        buildDescSet_->BindDescriptor(commandBuffer);
-        vkCmdDispatch(commandBuffer, Lighting::CLUSTER_X, Lighting::CLUSTER_Y, Lighting::CLUSTER_Z);
-    }
-
-    void ClusterCullSFERenderpass::DispatchCull(const CommandBuffer &commandBuffer)
-    {
-        cullPipeline_->BindPipeline(commandBuffer);
-        cullDescSet_->BindDescriptor(commandBuffer);
-        constexpr uint32_t LOCAL = 64;
-        const uint32_t groups    = (Lighting::CLUSTER_COUNT + LOCAL - 1) / LOCAL;
-        vkCmdDispatch(commandBuffer, groups, 1, 1);
-    }
-
-    void ClusterCullSFERenderpass::PreRender(const CommandBuffer &commandBuffer)
-    {
-        // Phase 1: build cluster AABBs (only when dirty : first frame or resize)
+        // Phase 1: build cluster AABBs (only when dirty: first frame or resize)
         if (clustersDirty_)
         {
-            DispatchBuild(commandBuffer);
-            InsertComputeToComputeBarrier(commandBuffer);
+            buildPipeline_->Bind(cmd);
+            buildGroup_->Bind(cmd);
+            cmd.Dispatch(Lighting::CLUSTER_X, Lighting::CLUSTER_Y, Lighting::CLUSTER_Z);
+            memoryBarrier(S::UnorderedAccess, S::UnorderedAccess);
             clustersDirty_ = false;
         }
 
         // Phase 2: cull lights into clusters (every frame)
-        DispatchCull(commandBuffer);
+        cullPipeline_->Bind(cmd);
+        cullGroup_->Bind(cmd);
+        constexpr uint32_t LOCAL = 64;
+        cmd.Dispatch((Lighting::CLUSTER_COUNT + LOCAL - 1) / LOCAL, 1, 1);
 
-        // Barrier: compute writes → fragment reads
-        InsertComputeToFragmentBarrier(commandBuffer);
+        // Compute writes -> fragment (and compute) reads of the light lists
+        memoryBarrier(S::UnorderedAccess, S::ShaderResource);
     }
 } // namespace SF::Engine

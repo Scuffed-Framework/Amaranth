@@ -45,11 +45,11 @@ namespace SF::Engine
         void Upload(const Lighting::GpuFrameData &frame);
 
         //  Buffer accessors (bind into descriptor sets)
-        const UniformBuffer &GetFrameUBO() const { return *frameUBO_; }
-        const StorageBuffer &GetLightSSBO() const { return *lightSSBO_; }
-        const StorageBuffer &GetClusterSSBO() const { return *clusterSSBO_; }
-        const StorageBuffer &GetLightListSSBO() const { return *lightListSSBO_; }
-        const StorageBuffer &GetLightIndexSSBO() const { return *lightIndexSSBO_; }
+        [[nodiscard]]const UniformBuffer &GetFrameUBO() const { return *frameUBO_; }
+        [[nodiscard]]const StorageBuffer &GetLightSSBO() const { return *lightSSBO_; }
+        [[nodiscard]]const StorageBuffer &GetClusterSSBO() const { return *clusterSSBO_; }
+        [[nodiscard]]const StorageBuffer &GetLightListSSBO() const { return *lightListSSBO_; }
+        [[nodiscard]]const StorageBuffer &GetLightIndexSSBO() const { return *lightIndexSSBO_; }
 
     private:
         std::vector<Lighting::GpuLight> cpuLights_; // stores GPU-ready lights, no std::string

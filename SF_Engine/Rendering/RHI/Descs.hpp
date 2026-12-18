@@ -14,14 +14,6 @@
 
 namespace SF::RHI
 {
-    // Handles that don't exist in Handle.hpp yet.
-    struct FenceTag;
-    struct SwapchainTag;
-    struct QueryPoolTag;
-    using RhiFence     = Handle<FenceTag>;
-    using RhiSwapchain = Handle<SwapchainTag>;
-    using RhiQueryPool = Handle<QueryPoolTag>;
-
     enum class QueueType : uint8_t
     {
         Graphics,
@@ -32,23 +24,23 @@ namespace SF::RHI
 
     enum class ShaderStage : uint16_t
     {
-        None           = 0,
-        Vertex         = 1 << 0,
-        TessControl    = 1 << 1,
-        TessEval       = 1 << 2,
-        Geometry       = 1 << 3,
-        Fragment       = 1 << 4,
-        Compute        = 1 << 5,
-        Task           = 1 << 6,
-        Mesh           = 1 << 7,
-        RayGen         = 1 << 8,
-        AnyHit         = 1 << 9,
-        ClosestHit     = 1 << 10,
-        Miss           = 1 << 11,
-        Intersection   = 1 << 12,
-        Callable       = 1 << 13,
-        AllGraphics    = Vertex | TessControl | TessEval | Geometry | Fragment,
-        All            = 0x3FFF,
+        None         = 0,
+        Vertex       = 1 << 0,
+        TessControl  = 1 << 1,
+        TessEval     = 1 << 2,
+        Geometry     = 1 << 3,
+        Fragment     = 1 << 4,
+        Compute      = 1 << 5,
+        Task         = 1 << 6,
+        Mesh         = 1 << 7,
+        RayGen       = 1 << 8,
+        AnyHit       = 1 << 9,
+        ClosestHit   = 1 << 10,
+        Miss         = 1 << 11,
+        Intersection = 1 << 12,
+        Callable     = 1 << 13,
+        AllGraphics  = Vertex | TessControl | TessEval | Geometry | Fragment,
+        All          = 0x3FFF,
     };
     template<>
     struct EnableFlags<ShaderStage> : std::true_type
@@ -107,11 +99,11 @@ namespace SF::RHI
 
     struct BindLayoutEntry
     {
-        uint32_t binding        = 0;
-        DescriptorType type     = DescriptorType::UniformBuffer;
-        uint32_t count          = 1; // upper bound when VariableCount
-        ShaderStage stages      = ShaderStage::All;
-        BindingFlags flags      = BindingFlags::None;
+        uint32_t binding    = 0;
+        DescriptorType type = DescriptorType::UniformBuffer;
+        uint32_t count      = 1; // upper bound when VariableCount
+        ShaderStage stages  = ShaderStage::All;
+        BindingFlags flags  = BindingFlags::None;
     };
 
     struct BindLayoutDesc
@@ -157,17 +149,66 @@ namespace SF::RHI
         TriangleStrip,
         PatchList // tessellation
     };
-    enum class PolygonMode : uint8_t { Fill, Line, Point };
-    enum class CullMode : uint8_t { None, Front, Back };
-    enum class FrontFace : uint8_t { CounterClockwise, Clockwise };
-    enum class StencilOp : uint8_t { Keep, Zero, Replace, IncrementClamp, DecrementClamp, Invert, IncrementWrap, DecrementWrap };
+    enum class PolygonMode : uint8_t
+    {
+        Fill,
+        Line,
+        Point
+    };
+    enum class CullMode : uint8_t
+    {
+        None,
+        Front,
+        Back
+    };
+    enum class FrontFace : uint8_t
+    {
+        CounterClockwise,
+        Clockwise
+    };
+    enum class StencilOp : uint8_t
+    {
+        Keep,
+        Zero,
+        Replace,
+        IncrementClamp,
+        DecrementClamp,
+        Invert,
+        IncrementWrap,
+        DecrementWrap
+    };
     enum class BlendFactor : uint8_t
     {
-        Zero, One, SrcColor, OneMinusSrcColor, DstColor, OneMinusDstColor, SrcAlpha, OneMinusSrcAlpha,
-        DstAlpha, OneMinusDstAlpha, ConstantColor, OneMinusConstantColor
+        Zero,
+        One,
+        SrcColor,
+        OneMinusSrcColor,
+        DstColor,
+        OneMinusDstColor,
+        SrcAlpha,
+        OneMinusSrcAlpha,
+        DstAlpha,
+        OneMinusDstAlpha,
+        ConstantColor,
+        OneMinusConstantColor
     };
-    enum class BlendOp : uint8_t { Add, Subtract, ReverseSubtract, Min, Max };
-    enum class ColorWriteMask : uint8_t { None = 0, R = 1, G = 2, B = 4, A = 8, All = 15 };
+    enum class BlendOp : uint8_t
+    {
+        Add,
+        Subtract,
+        ReverseSubtract,
+        Min,
+        Max
+    };
+    enum class ColorWriteMask : uint8_t
+    {
+        None = 0,
+        R    = 1,
+        G    = 2,
+        B    = 4,
+        A    = 8,
+        All  = 15
+    };
     template<>
     struct EnableFlags<ColorWriteMask> : std::true_type
     {
@@ -175,26 +216,41 @@ namespace SF::RHI
 
     enum class VertexFormat : uint8_t
     {
-        Float, Float2, Float3, Float4,
-        UInt, UInt2, UInt3, UInt4,
-        SInt, SInt2, SInt3, SInt4,
-        UByte4Norm, UByte4,
-        Half2, Half4
+        Float,
+        Float2,
+        Float3,
+        Float4,
+        UInt,
+        UInt2,
+        UInt3,
+        UInt4,
+        SInt,
+        SInt2,
+        SInt3,
+        SInt4,
+        UByte4Norm,
+        UByte4,
+        Half2,
+        Half4
     };
-    enum class VertexInputRate : uint8_t { PerVertex, PerInstance };
+    enum class VertexInputRate : uint8_t
+    {
+        PerVertex,
+        PerInstance
+    };
 
     struct VertexBinding
     {
-        uint32_t binding = 0;
-        uint32_t stride  = 0;
+        uint32_t binding     = 0;
+        uint32_t stride      = 0;
         VertexInputRate rate = VertexInputRate::PerVertex;
     };
     struct VertexAttribute
     {
-        uint32_t location = 0;
-        uint32_t binding  = 0;
+        uint32_t location   = 0;
+        uint32_t binding    = 0;
         VertexFormat format = VertexFormat::Float3;
-        uint32_t offset   = 0;
+        uint32_t offset     = 0;
     };
 
     struct RasterState
@@ -205,8 +261,8 @@ namespace SF::RHI
         bool depthClamp         = false;
         bool depthBias          = false;
         float depthBiasConstant = 0.f, depthBiasSlope = 0.f, depthBiasClamp = 0.f;
-        float lineWidth         = 1.f;
-        bool conservative       = false; // capability-gated
+        float lineWidth   = 1.f;
+        bool conservative = false; // capability-gated
     };
 
     struct StencilFace
@@ -218,18 +274,18 @@ namespace SF::RHI
     {
         bool depthTest = false, depthWrite = false;
         CompareOp depthCompare = CompareOp::Less; // flip to Greater for reverse-Z at call site
-        bool stencilTest = false;
+        bool stencilTest       = false;
         StencilFace front{}, back{};
         uint8_t stencilReadMask = 0xFF, stencilWriteMask = 0xFF;
     };
 
     struct BlendAttachment
     {
-        bool enable = false;
+        bool enable          = false;
         BlendFactor srcColor = BlendFactor::One, dstColor = BlendFactor::Zero;
-        BlendOp colorOp = BlendOp::Add;
+        BlendOp colorOp      = BlendOp::Add;
         BlendFactor srcAlpha = BlendFactor::One, dstAlpha = BlendFactor::Zero;
-        BlendOp alphaOp = BlendOp::Add;
+        BlendOp alphaOp          = BlendOp::Add;
         ColorWriteMask writeMask = ColorWriteMask::All;
     };
 
@@ -240,7 +296,7 @@ namespace SF::RHI
     struct RenderingFormats
     {
         std::array<ImageFormat, kMaxColorAttachments> color{};
-        uint32_t colorCount = 0;
+        uint32_t colorCount      = 0;
         ImageFormat depthStencil = ImageFormat::Undefined;
         uint32_t samples         = 1;
     };
@@ -263,7 +319,7 @@ namespace SF::RHI
         std::span<const VertexBinding> vertexBindings;
         std::span<const VertexAttribute> vertexAttributes;
 
-        PrimitiveTopology topology = PrimitiveTopology::TriangleList;
+        PrimitiveTopology topology  = PrimitiveTopology::TriangleList;
         uint32_t patchControlPoints = 0; // required when topology == PatchList
 
         RasterState raster{};
@@ -282,17 +338,23 @@ namespace SF::RHI
     };
 
     // ---------------------------------------------------------------- Swapchain
-    enum class PresentMode : uint8_t { Immediate, VSync, Mailbox, VSyncRelaxed };
+    enum class PresentMode : uint8_t
+    {
+        Immediate,
+        VSync,
+        Mailbox,
+        VSyncRelaxed
+    };
 
     struct SwapchainDesc
     {
         void *nativeWindow  = nullptr; // HWND / GLFWwindow* / etc; backend interprets via platform layer
         void *nativeDisplay = nullptr;
         uint32_t width = 0, height = 0;
-        uint32_t imageCount   = 3;
-        ImageFormat format    = ImageFormat::BGRA8Unorm;
-        PresentMode present   = PresentMode::VSync;
-        bool hdr              = false; // honoured only if the surface reports HDR support
+        uint32_t imageCount = 3;
+        ImageFormat format  = ImageFormat::BGRA8Unorm;
+        PresentMode present = PresentMode::VSync;
+        bool hdr            = false; // honoured only if the surface reports HDR support
         RhiSwapchain oldSwapchain{};
     };
 
@@ -304,7 +366,12 @@ namespace SF::RHI
     };
 
     // ---------------------------------------------------------------- Queries
-    enum class QueryType : uint8_t { Timestamp, Occlusion, PipelineStatistics };
+    enum class QueryType : uint8_t
+    {
+        Timestamp,
+        Occlusion,
+        PipelineStatistics
+    };
     struct QueryPoolDesc
     {
         QueryType type = QueryType::Timestamp;

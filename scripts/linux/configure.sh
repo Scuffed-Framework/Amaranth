@@ -36,6 +36,9 @@ CreateConanPackage "SDL/all/" "3.4.18"
 CreateConanPackage "tracy/all/" "0.15"
 CreateConanPackage "mimalloc/all/" "3.6.1"
 CreateConanPackage "angelscript/all" "2.39.0"
+CreateConanPackage "opencolorio/all" "2.6.0a"
+CreateConanPackage "OpenImageIO/all" "3.2.3.0"
+CreateConanPackage "assimp/all" "6.0.6"
 
 echo "==> Running Conan root install..."
 conan install . -s build_type=$BUILD_TYPE --build=missing

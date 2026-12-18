@@ -1,69 +1,59 @@
 #pragma once
 
-#include <cstring>
 #include <functional>
 #include <unordered_map>
 
-#include <Math/BasicMath.hpp>
+#include <Assets/AssetPipeline.hpp>
 #include <Rendering/RHI/Memory/Buffer.hpp>
 #include <Rendering/Visuals/Mesh/Vertex.hpp>
+
+#include <Assets/AssetRef.hpp>
+#include <Math/Transform.hpp>
+
+#include <assimp/scene.h>
 
 // Cool feature idea:
 // import whole .blend files and set up meshes, cameras, and lights.
 // to add: usdz and other model types.
+// This is achievable with assimp,
+// Remove /FBX, /Gltf, /Obj and just use assimp because it handles like 40 3d model formats
+// Removed. TODO: better assimp feature handling here
+
 namespace SF::Engine
 {
+    static constexpr UUID Builtin_Cube = UUID::ConstevalGenerate(HashString("__cube__"));
 
-    template<typename Base>
-    class ModelFactory
+    class MaterialAsset;
+    struct ModelImportSettings
     {
-    public:
-        using TCreateReturn = std::shared_ptr<Base>;
+        float scale                = 1.0f; // uniform, applied to positions at load (FBX is often in cm)
+        bool flipUVs               = true; // assimp UVs are bottom-left origin; Vulkan samples from top-left
+        bool generateNormals       = true; // smooth normals when the file has none
+        bool generateTangents      = true;
+        bool joinIdenticalVertices = true;
+        bool optimizeCache         = true;
+    };
 
-        using TCreateMethodFilename = std::function<TCreateReturn(const std::filesystem::path &)>;
-        using TRegistryMapFilename  = std::unordered_map<std::string, TCreateMethodFilename>;
+    class Model;
+    struct MeshNode
+    {
+        std::string name;
+        int32_t parent = -1; // index into `nodes`, -1 = root. Parents always come before their children.
 
-        virtual ~ModelFactory() = default;
+        // Local transform relative to the parent node (settings.scale already applied to the translation).
+        Vec3 position{0.0f};
+        Rotation rotation;
+        Vec3 scale{1.0f};
 
-        /**
-         * Creates a new model, or finds one with the same values.
-         * @param filename The file to load the model from.
-         * @return The model loaded from the filename.
-         */
-        static TCreateReturn Create(const std::filesystem::path &filename)
-        {
-            auto fileExt = filename.extension().string();
-            auto it      = RegistryFilename().find(fileExt);
-            return it == RegistryFilename().end() ? nullptr : it->second(filename);
-        }
-
-        static TRegistryMapFilename &RegistryFilename()
-        {
-            static TRegistryMapFilename impl;
-            return impl;
-        }
-
-        template<typename T>
-        class Registrar : public Base
-        {
-        protected:
-            static bool Register(const std::string &typeName, const std::string &extension)
-            {
-                name                                        = typeName; // per-T, since Registrar<T> has its own static
-                ModelFactory::RegistryFilename()[extension] = [](const std::filesystem::path &filename) -> TCreateReturn
-                { return T::Create(filename); };
-                return true;
-            }
-
-            inline static std::string name;
-        };
+        std::shared_ptr<Model> model; // null for pure group nodes
     };
 
     /**
      * @brief Resource that represents a model vertex and index buffer.
      */
-    class Model : public ModelFactory<Model>
+    class Model : public AssetBase
     {
+        SF_RTTI(Model, AssetBase)
     public:
         /**
          * Creates a new empty model.
@@ -72,7 +62,6 @@ namespace SF::Engine
 
         /**
          * Creates a new model.
-         * @param vertices The vertex data.
          * @param vertices The model vertices.
          * @param indices The model indices.
          */
@@ -82,8 +71,6 @@ namespace SF::Engine
             std::vector indexData(indices);
             Initialize(vertexData, indexData);
         }
-
-        [[nodiscard]] bool CmdRender(const CommandBuffer &commandBuffer, uint32_t instances = 1) const;
 
         [[nodiscard]] std::vector<Vertex> GetVertices(size_t offset = 0) const;
         void SetVertices(std::vector<Vertex> &vertices);
@@ -104,22 +91,90 @@ namespace SF::Engine
         [[nodiscard]] const Buffer *GetVertexBuffer() const { return vertexBuffer.get(); }
         [[nodiscard]] const Buffer *GetIndexBuffer() const { return indexBuffer.get(); }
 
-        [[nodiscard]] uint32_t GetVertexCount() const { return vertexCount; }
-        [[nodiscard]] uint32_t GetIndexCount() const { return indexCount; }
+        [[nodiscard]] uint32_t GetVertexCount() const;
+        [[nodiscard]] uint32_t GetIndexCount() const;
 
-        static VkIndexType GetIndexType() { return VK_INDEX_TYPE_UINT32; }
+        // Maybe here?
+        // static VkIndexType GetIndexType() { return VK_INDEX_TYPE_UINT32; }
+
+        // A mesh with nodes should be turned into an entity with a bunch of sub entities
 
     protected:
         void Initialize(std::vector<Vertex> &vertices, std::vector<std::uint32_t> &indices);
+        std::vector<AssetRef<MaterialAsset>> GenerateMaterialAssets(const aiScene *scene);
 
     private:
+        ModelImportSettings settings;
+
+    public: // Public data
         std::unique_ptr<Buffer> vertexBuffer;
         std::unique_ptr<Buffer> indexBuffer;
         std::uint32_t vertexCount = 0;
         std::uint32_t indexCount  = 0;
 
+        uint32_t animationCount   = 0; // present in the file, ignored, TODO
+        uint32_t skinnedMeshCount = 0; // present in the file, ignored, TODO
+        std::string loadError;
+
+        std::vector<MeshNode> nodes;
+
+        std::vector<Model> children;
+        Model *parent = nullptr; // root if null
+
+        // std::vector<AssetRef<MaterialAsset>> materialAssets;
         Vec3 minExtents = {};
         Vec3 maxExtents = {};
         float radius    = 0.0f;
+
+    public: // Functions
+        [[nodiscard]] bool IsLoaded() const { return !nodes.empty(); }
+        void Unload() { nodes.clear(); }
+
+        [[nodiscard]] const MeshNode *GetNode(int32_t index) const
+        {
+            return index >= 0 && static_cast<size_t>(index) < nodes.size() ? &nodes[static_cast<size_t>(index)]
+                                                                           : nullptr;
+        }
+
+        bool EnsureLoaded() override;
+        void Save() override { SaveMeta(); }
+        bool Load(const InputDataVariant &) override { return EnsureLoaded(); }
+
+        void SerializeImportSettings(XMLNode &node) const override;
+        void DeserializeImportSettings(const XMLNode &node) override;
+
+        [[nodiscard]] uint32_t GetSubMeshCount() const;
+        [[nodiscard]] uint32_t GetTriangleCount() const;
+
+        [[nodiscard]] bool IsIndexed() const { return GetIndexCount() > 0; }
+        void Draw(RHI::CommandList &commandBuffer, uint32_t instanceCount = 1) const;
+    };
+
+    class BuiltinModelRegistry
+    {
+    public:
+        using TRegistryMapBuiltins = std::unordered_map<std::string, Model>;
+
+        static bool RegisterBuiltin(const std::string &name, Model model)
+        {
+            return RegistryBuiltins().emplace(name, std::move(model)).second;
+        }
+
+        static Model *Find(const std::string &name)
+        {
+            auto it = RegistryBuiltins().find(name);
+            return it != RegistryBuiltins().end() ? &it->second : nullptr;
+        }
+
+        static TRegistryMapBuiltins &RegistryBuiltins()
+        {
+            static TRegistryMapBuiltins impl;
+            return impl;
+        }
+
+        static bool Register(const std::string &builtinName, Model model)
+        {
+            return RegisterBuiltin(builtinName, std::move(model));
+        }
     };
 } // namespace SF::Engine

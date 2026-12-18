@@ -1,10 +1,11 @@
 #include "ParticleSystem.hpp"
 
 #include <Engine/Log/Log.hpp>
+#include <Rendering/RHI/Descriptors/BindGroupBuilder.hpp>
 #include <Rendering/RenderSystem.hpp>
 
-#include <stdexcept>
 #include <numeric>
+#include <stdexcept>
 
 namespace SF::Engine
 {
@@ -14,8 +15,8 @@ namespace SF::Engine
         freeHandles_.resize(MAX_EMITTERS);
         std::iota(freeHandles_.rbegin(), freeHandles_.rend(), 0u);
 
-        // Initialise all emitter slots as inactive.
-        for (auto &e : emitters_)
+        // Initialize all emitter slots as inactive.
+        for (auto &e: emitters_)
             e.active = false;
 
         CreateBuffers();
@@ -23,8 +24,8 @@ namespace SF::Engine
         CreateDescriptorSet();
         WriteDescriptors();
 
-        Log::Info("[ParticleSystem] Initialised. Budget: {} particles, {} emitters.",
-                  MAX_TOTAL_PARTICLES, MAX_EMITTERS);
+        Log::Info("[ParticleSystem] Initialised. Budget: {} particles, {} emitters.", MAX_TOTAL_PARTICLES,
+                  MAX_EMITTERS);
     }
 
     void ParticleSystem::Update()
@@ -33,13 +34,13 @@ namespace SF::Engine
             return;
 
         static auto lastTime = std::chrono::steady_clock::now();
-        const auto now = std::chrono::steady_clock::now();
-        const float dt = std::chrono::duration<float>(now - lastTime).count();
-        lastTime = now;
+        const auto now       = std::chrono::steady_clock::now();
+        const float dt       = std::chrono::duration<float>(now - lastTime).count();
+        lastTime             = now;
 
         elapsedTime_ += dt;
 
-        for (auto &e : emitters_)
+        for (auto &e: emitters_)
         {
             if (!e.active)
                 continue;
@@ -61,12 +62,12 @@ namespace SF::Engine
         const EmitterHandle h = freeHandles_.back();
         freeHandles_.pop_back();
 
-        emitters_[h].params = params;
+        emitters_[h].params              = params;
         emitters_[h].params.emitterIndex = h;
         // Assign each emitter an equal slice of the global particle pool.
         emitters_[h].params.maxParticles = MAX_TOTAL_PARTICLES / MAX_EMITTERS;
-        emitters_[h].active = true;
-        emitters_[h].accumulator = 0.0f;
+        emitters_[h].active              = true;
+        emitters_[h].accumulator         = 0.0f;
 
         ++activeEmitterCount_;
         return h;
@@ -91,26 +92,14 @@ namespace SF::Engine
 
     void ParticleSystem::CreateBuffers()
     {
-        particleBuffer_ = std::make_unique<Buffer>(
-            sizeof(GpuParticle) * MAX_TOTAL_PARTICLES,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_VERTEX_BUFFER_BIT,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT);
+        particleBuffer_ = std::make_unique<Buffer>(sizeof(GpuParticle) * MAX_TOTAL_PARTICLES,
+                                                   RHI::BufferUsageFlags::Storage | RHI::BufferUsageFlags::Vertex);
 
-        emitterBuffer_ = std::make_unique<Buffer>(
-            sizeof(EmitterParams) * MAX_EMITTERS,
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT |
-                VMA_ALLOCATION_CREATE_MAPPED_BIT);
+        emitterBuffer_ = std::make_unique<Buffer>(sizeof(EmitterParams) * MAX_EMITTERS, RHI::BufferUsageFlags::Storage);
 
-        const uint32_t initialHead = MAX_TOTAL_PARTICLES;
         freelistBuffer_ = std::make_unique<Buffer>(
-            sizeof(uint32_t),
-            VK_BUFFER_USAGE_STORAGE_BUFFER_BIT | VK_BUFFER_USAGE_TRANSFER_DST_BIT,
-            VMA_MEMORY_USAGE_AUTO,
-            VMA_ALLOCATION_CREATE_DEDICATED_MEMORY_BIT,
-            std::as_bytes(std::span{&initialHead, 1}));
+                sizeof(uint32_t), RHI::BufferUsageFlags::Storage | RHI::BufferUsageFlags::TransferDst,
+                RHI::MemoryUsage::DeviceLocal, std::as_bytes(std::span{&MAX_TOTAL_PARTICLES, 1}));
 
         Log::Info("[ParticleSystem] Buffers created. Particle SSBO: {} MiB",
                   (sizeof(GpuParticle) * MAX_TOTAL_PARTICLES) / (1024 * 1024));
@@ -118,64 +107,24 @@ namespace SF::Engine
 
     void ParticleSystem::CreatePipeline()
     {
-        computePipeline_ = std::make_unique<ComputePipeline>(
-            "Shaders/Particles/Particle.shader");
+        computePipeline_ = std::make_unique<ComputePipeline>("Shaders/Particles/Particle.shader"_asset);
     }
 
-    void ParticleSystem::CreateDescriptorSet()
-    {
-        descriptorSet_ = std::make_unique<DescriptorSet>(*computePipeline_);
-    }
+    void ParticleSystem::CreateDescriptorSet() { descriptorSet_ = std::make_unique<BindGroup>(*computePipeline_); }
 
     void ParticleSystem::WriteDescriptors()
     {
-        VkDescriptorBufferInfo particleInfo{};
-        particleInfo.buffer = particleBuffer_->GetBuffer();
-        particleInfo.offset = 0;
-        particleInfo.range = VK_WHOLE_SIZE;
-
-        VkWriteDescriptorSet writeParticle{};
-        writeParticle.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writeParticle.dstSet = descriptorSet_->GetDescriptorSet();
-        writeParticle.dstBinding = 0;
-        writeParticle.descriptorCount = 1;
-        writeParticle.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writeParticle.pBufferInfo = &particleInfo;
-
-        VkDescriptorBufferInfo emitterInfo{};
-        emitterInfo.buffer = emitterBuffer_->GetBuffer();
-        emitterInfo.offset = 0;
-        emitterInfo.range = VK_WHOLE_SIZE;
-
-        VkWriteDescriptorSet writeEmitter{};
-        writeEmitter.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writeEmitter.dstSet = descriptorSet_->GetDescriptorSet();
-        writeEmitter.dstBinding = 1;
-        writeEmitter.descriptorCount = 1;
-        writeEmitter.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writeEmitter.pBufferInfo = &emitterInfo;
-
-        VkDescriptorBufferInfo freelistInfo{};
-        freelistInfo.buffer = freelistBuffer_->GetBuffer();
-        freelistInfo.offset = 0;
-        freelistInfo.range = VK_WHOLE_SIZE;
-
-        VkWriteDescriptorSet writeFreelist{};
-        writeFreelist.sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        writeFreelist.dstSet = descriptorSet_->GetDescriptorSet();
-        writeFreelist.dstBinding = 2;
-        writeFreelist.descriptorCount = 1;
-        writeFreelist.descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        writeFreelist.pBufferInfo = &freelistInfo;
-
-        DescriptorSet::Update({writeParticle, writeEmitter, writeFreelist});
+        BindGroupWriteBuilder(*descriptorSet_, *computePipeline_)
+                .Buffer(0, particleBuffer_->GetBuffer(), RHI::DescriptorType::StorageBuffer, 0)
+                .Buffer(1, emitterBuffer_->GetBuffer(), RHI::DescriptorType::StorageBuffer, 0)
+                .Buffer(2, freelistBuffer_->GetBuffer(), RHI::DescriptorType::StorageBuffer, 0)
+                .Build()
+                .Apply();
     }
 
-    void ParticleSystem::UploadEmitterParams()
+    void ParticleSystem::UploadEmitterParams() const
     {
-        // The emitter buffer is persistently mapped (VMA_ALLOCATION_CREATE_MAPPED_BIT).
-        VmaAllocationInfo info = emitterBuffer_->GetAllocationInfo();
-        auto *dst = static_cast<EmitterParams *>(info.pMappedData);
+        auto *dst = static_cast<EmitterParams *>(static_cast<void *>(emitterBuffer_->GetMappedPointer()));
 
         for (uint32_t i = 0; i < MAX_EMITTERS; ++i)
         {
@@ -184,53 +133,31 @@ namespace SF::Engine
             else
                 dst[i].emissionRate = 0.0f; // shader skips emitters with zero rate
         }
-        // Buffer is VK_MEMORY_PROPERTY_HOST_COHERENT_BIT so no explicit flush required.
     }
 
     void ParticleSystem::DispatchSimulation(float dt)
     {
-        CommandBuffer cmd(/*begin=*/true, VK_QUEUE_GRAPHICS_BIT,
-                          VK_COMMAND_BUFFER_LEVEL_PRIMARY);
+        RHI::CommandList *cmd = RenderSystem::Get()->GetLogicalDevice()->AcquireCommandList().value();
 
-        Buffer::InsertMemoryBarrier(
-            cmd,
-            particleBuffer_->GetBuffer(),
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-            VK_ACCESS_SHADER_READ_BIT | VK_ACCESS_SHADER_WRITE_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT);
+        Buffer::Barrier(*cmd, *particleBuffer_, RHI::ResourceState::ShaderResource, RHI::ResourceState::ShaderResource,
+                        0, particleBuffer_->GetSize());
 
-        vkCmdBindPipeline(cmd,
-                          VK_PIPELINE_BIND_POINT_COMPUTE,
-                          computePipeline_->GetPipeline());
+        cmd->BindComputePipeline(computePipeline_->GetPipeline());
 
-        descriptorSet_->BindDescriptor(cmd);
+        descriptorSet_->Bind(*cmd);
 
         ParticlePushConstants pc{};
-        pc.deltaTime = dt;
-        pc.time = elapsedTime_;
+        pc.deltaTime    = dt;
+        pc.time         = elapsedTime_;
         pc.emitterCount = activeEmitterCount_;
 
-        vkCmdPushConstants(cmd,
-                           computePipeline_->GetPipelineLayout(),
-                           VK_SHADER_STAGE_COMPUTE_BIT,
-                           0,
-                           sizeof(ParticlePushConstants),
-                           &pc);
+        cmd->PushConstants(RHI::ShaderStage::Compute, 0, std::as_bytes(std::span(&pc, 1)));
 
         constexpr uint32_t LOCAL_SIZE = 256;
-        const uint32_t groups = (MAX_TOTAL_PARTICLES + LOCAL_SIZE - 1) / LOCAL_SIZE;
-        vkCmdDispatch(cmd, groups, 1, 1);
+        cmd->Dispatch((MAX_TOTAL_PARTICLES + LOCAL_SIZE - 1) / LOCAL_SIZE, 1, 1);
 
-        Buffer::InsertMemoryBarrier(
-            cmd,
-            particleBuffer_->GetBuffer(),
-            VK_ACCESS_SHADER_WRITE_BIT,
-            VK_ACCESS_VERTEX_ATTRIBUTE_READ_BIT,
-            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-            VK_PIPELINE_STAGE_VERTEX_INPUT_BIT);
-
-        cmd.SubmitIdle();
+        Buffer::Barrier(*cmd, *particleBuffer_, RHI::ResourceState::ShaderResource, RHI::ResourceState::ShaderResource,
+                        0, particleBuffer_->GetSize());
     }
 
 } // namespace SF::Engine

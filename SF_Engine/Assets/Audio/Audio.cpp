@@ -7,7 +7,7 @@ namespace SF::Engine
 {
     struct Audio::_intern
     {
-        ALCdevice *device = nullptr;
+        ALCdevice *device   = nullptr;
         ALCcontext *context = nullptr;
     };
 
@@ -32,8 +32,8 @@ namespace SF::Engine
 
         // List available audio devices
         auto devices = alcGetString(nullptr, ALC_DEVICE_SPECIFIER);
-        auto device = devices;
-        auto next = devices + 1;
+        auto device  = devices;
+        auto next    = devices + 1;
 
         while (device && *device != '\0' && next && *next != '\0')
         {
@@ -62,15 +62,11 @@ namespace SF::Engine
         if (!scene)
             return;
 
-        auto camera = scene->GetCamera();
-        if (!camera)
-            return;
-
         // Set listener gain
         alListenerf(AL_GAIN, GetGain(Type::Master));
 
         // Set listener position
-        auto *cam = CameraController::Get().GetActive();
+        auto *cam     = CameraController::Get().GetActive();
         auto position = cam->GetPosition();
         alListener3f(AL_POSITION, position.x, position.y, position.z);
 
@@ -78,10 +74,10 @@ namespace SF::Engine
         alListener3f(AL_VELOCITY, 0.0f, 0.0f, 0.0f);
 
         // Set listener orientation using front and a fixed world-up
-        auto front = cam->GetFront();
+        auto front             = cam->GetFront();
         ALfloat orientation[6] = {
-            front.x, front.y, front.z, // Forward vector
-            0.0f, 1.0f, 0.0f           // Up vector
+                front.x, front.y, front.z, // Forward vector
+                0.0f,    1.0f,    0.0f     // Up vector
         };
         alListenerfv(AL_ORIENTATION, orientation);
     }
@@ -94,21 +90,21 @@ namespace SF::Engine
         const char *errorStr = "Unknown Error";
         switch (error)
         {
-        case AL_INVALID_NAME:
-            errorStr = "Invalid Name";
-            break;
-        case AL_INVALID_ENUM:
-            errorStr = "Invalid Enum";
-            break;
-        case AL_INVALID_VALUE:
-            errorStr = "Invalid Value";
-            break;
-        case AL_INVALID_OPERATION:
-            errorStr = "Invalid Operation";
-            break;
-        case AL_OUT_OF_MEMORY:
-            errorStr = "Out of Memory";
-            break;
+            case AL_INVALID_NAME:
+                errorStr = "Invalid Name";
+                break;
+            case AL_INVALID_ENUM:
+                errorStr = "Invalid Enum";
+                break;
+            case AL_INVALID_VALUE:
+                errorStr = "Invalid Value";
+                break;
+            case AL_INVALID_OPERATION:
+                errorStr = "Invalid Operation";
+                break;
+            case AL_OUT_OF_MEMORY:
+                errorStr = "Out of Memory";
+                break;
         }
 
         Log::Error("OpenAL Error: {} ({})", errorStr, error);
@@ -130,8 +126,7 @@ namespace SF::Engine
         if (it != gains.end())
         {
             it->second = volume;
-        }
-        else
+        } else
         {
             gains.emplace(type, volume);
         }

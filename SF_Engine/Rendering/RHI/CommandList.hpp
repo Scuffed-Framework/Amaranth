@@ -12,23 +12,23 @@ namespace SF::RHI
     // Keep this coarse: the backend derives exact stages/accesses from (state, queue).
     enum class ResourceState : uint32_t
     {
-        Undefined          = 0,
-        Common             = 1 << 0,
-        VertexBuffer       = 1 << 1,
-        IndexBuffer        = 1 << 2,
-        UniformBuffer      = 1 << 3,
-        IndirectArgument   = 1 << 4,
-        ShaderResource     = 1 << 5, // sampled image / read-only storage, any shader stage
-        ShaderResourcePS   = 1 << 6, // fragment only (lets D3D12 pick PIXEL_SHADER_RESOURCE)
-        UnorderedAccess    = 1 << 7,
-        RenderTarget       = 1 << 8,
-        DepthWrite         = 1 << 9,
-        DepthRead          = 1 << 10,
-        CopySource         = 1 << 11,
-        CopyDest           = 1 << 12,
-        ResolveSource      = 1 << 13,
-        ResolveDest        = 1 << 14,
-        Present            = 1 << 15,
+        Undefined                  = 0,
+        Common                     = 1 << 0,
+        VertexBuffer               = 1 << 1,
+        IndexBuffer                = 1 << 2,
+        UniformBuffer              = 1 << 3,
+        IndirectArgument           = 1 << 4,
+        ShaderResource             = 1 << 5, // sampled image / read-only storage, any shader stage
+        ShaderResourcePS           = 1 << 6, // fragment only (lets D3D12 pick PIXEL_SHADER_RESOURCE)
+        UnorderedAccess            = 1 << 7,
+        RenderTarget               = 1 << 8,
+        DepthWrite                 = 1 << 9,
+        DepthRead                  = 1 << 10,
+        CopySource                 = 1 << 11,
+        CopyDest                   = 1 << 12,
+        ResolveSource              = 1 << 13,
+        ResolveDest                = 1 << 14,
+        Present                    = 1 << 15,
         AccelerationStructureRead  = 1 << 16,
         AccelerationStructureWrite = 1 << 17,
     };
@@ -70,8 +70,17 @@ namespace SF::RHI
     };
 
     // ---------------------------------------------------------------- Rendering
-    enum class LoadOp : uint8_t { Load, Clear, DontCare };
-    enum class StoreOp : uint8_t { Store, DontCare };
+    enum class LoadOp : uint8_t
+    {
+        Load,
+        Clear,
+        DontCare
+    };
+    enum class StoreOp : uint8_t
+    {
+        Store,
+        DontCare
+    };
 
     struct ClearColor
     {
@@ -79,7 +88,7 @@ namespace SF::RHI
     };
     struct ClearDepthStencil
     {
-        float depth = 1.f;
+        float depth     = 1.f;
         uint8_t stencil = 0;
     };
 
@@ -87,8 +96,8 @@ namespace SF::RHI
     {
         RhiImageView view{};
         ResourceState state = ResourceState::RenderTarget; // state the attachment is in during the pass
-        LoadOp load   = LoadOp::Clear;
-        StoreOp store = StoreOp::Store;
+        LoadOp load         = LoadOp::Clear;
+        StoreOp store       = StoreOp::Store;
         ClearColor clearColor{};
         ClearDepthStencil clearDepthStencil{};
         // MSAA resolve (optional)
@@ -113,7 +122,7 @@ namespace SF::RHI
         std::array<RenderAttachment, kMaxColorAttachments> color{};
         uint32_t colorCount = 0;
         RenderAttachment depthStencil{};
-        bool hasDepthStencil = false;
+        bool hasDepthStencil  = false;
         const char *debugName = nullptr;
     };
 
@@ -124,22 +133,22 @@ namespace SF::RHI
     };
     struct BufferImageCopy
     {
-        uint64_t bufferOffset = 0;
+        uint64_t bufferOffset   = 0;
         uint32_t bufferRowPitch = 0; // 0 = tightly packed
         uint32_t mip = 0, baseLayer = 0, layerCount = 1;
-        Extent3D imageOffset{0, 0, 0};
-        Extent3D imageExtent{};
+        Engine::Ui32Vec3 imageOffset{0, 0, 0};
+        Engine::Ui32Vec3 imageExtent{};
     };
     struct ImageCopy
     {
         uint32_t srcMip = 0, srcLayer = 0, dstMip = 0, dstLayer = 0, layerCount = 1;
-        Extent3D srcOffset{0, 0, 0}, dstOffset{0, 0, 0};
-        Extent3D extent{};
+        Engine::Ui32Vec3 srcOffset{0, 0, 0}, dstOffset{0, 0, 0};
+        Engine::Ui32Vec3 extent{};
     };
     struct ImageBlit
     {
         uint32_t srcMip = 0, dstMip = 0, srcLayer = 0, dstLayer = 0, layerCount = 1;
-        Extent3D srcMin{0, 0, 0}, srcMax{}, dstMin{0, 0, 0}, dstMax{};
+        Engine::Ui32Vec3 srcMin{0, 0, 0}, srcMax{}, dstMin{0, 0, 0}, dstMax{};
         ImageFilter filter = ImageFilter::Linear;
     };
 
@@ -158,7 +167,11 @@ namespace SF::RHI
         uint32_t x, y, z;
     };
 
-    enum class IndexType : uint8_t { U16, U32 };
+    enum class IndexType : uint8_t
+    {
+        U16,
+        U32
+    };
 
     // ---------------------------------------------------------------- CommandList
     // One list = one thread at a time, bound to one queue type. Acquired from Device, which owns the pools
@@ -183,48 +196,48 @@ namespace SF::RHI
         virtual void EndRendering()                            = 0;
 
         // State
-        virtual void BindGraphicsPipeline(RhiPipeline pipeline) = 0;
-        virtual void BindComputePipeline(RhiPipeline pipeline)  = 0;
+        virtual void BindGraphicsPipeline(RhiPipeline pipeline)                                                 = 0;
+        virtual void BindComputePipeline(RhiPipeline pipeline)                                                  = 0;
         virtual void BindGroup(uint32_t set, RhiBindGroup group, std::span<const uint32_t> dynamicOffsets = {}) = 0;
-        virtual void PushConstants(ShaderStage stages, uint32_t offset, std::span<const std::byte> data) = 0;
-        virtual void SetViewport(const Viewport &viewport) = 0;
-        virtual void SetScissor(const Rect2D &scissor)     = 0;
-        virtual void SetDepthBias(float constant, float clamp, float slope) = 0;
+        virtual void PushConstants(ShaderStage stages, uint32_t offset, std::span<const std::byte> data)        = 0;
+        virtual void SetViewport(const Viewport &viewport)                                                      = 0;
+        virtual void SetScissor(const Rect2D &scissor)                                                          = 0;
+        virtual void SetDepthBias(float constant, float clamp, float slope)                                     = 0;
         virtual void BindVertexBuffers(uint32_t first, std::span<const RhiBuffer> buffers,
-                                       std::span<const uint64_t> offsets) = 0;
-        virtual void BindIndexBuffer(RhiBuffer buffer, uint64_t offset, IndexType type) = 0;
+                                       std::span<const uint64_t> offsets)                                       = 0;
+        virtual void BindIndexBuffer(RhiBuffer buffer, uint64_t offset, IndexType type)                         = 0;
 
         // Draw / dispatch
         virtual void Draw(uint32_t vertexCount, uint32_t instanceCount = 1, uint32_t firstVertex = 0,
-                          uint32_t firstInstance = 0) = 0;
+                          uint32_t firstInstance = 0)                                                          = 0;
         virtual void DrawIndexed(uint32_t indexCount, uint32_t instanceCount = 1, uint32_t firstIndex = 0,
-                                 int32_t vertexOffset = 0, uint32_t firstInstance = 0) = 0;
-        virtual void DrawIndirect(RhiBuffer args, uint64_t offset, uint32_t drawCount, uint32_t stride) = 0;
+                                 int32_t vertexOffset = 0, uint32_t firstInstance = 0)                         = 0;
+        virtual void DrawIndirect(RhiBuffer args, uint64_t offset, uint32_t drawCount, uint32_t stride)        = 0;
         virtual void DrawIndexedIndirect(RhiBuffer args, uint64_t offset, uint32_t drawCount, uint32_t stride) = 0;
         // Requires DeviceFeatures::drawIndirectCount
         virtual void DrawIndexedIndirectCount(RhiBuffer args, uint64_t offset, RhiBuffer countBuffer,
                                               uint64_t countOffset, uint32_t maxDraws, uint32_t stride) = 0;
-        virtual void Dispatch(uint32_t x, uint32_t y, uint32_t z) = 0;
-        virtual void DispatchIndirect(RhiBuffer args, uint64_t offset) = 0;
+        virtual void Dispatch(uint32_t x, uint32_t y, uint32_t z)                                       = 0;
+        virtual void DispatchIndirect(RhiBuffer args, uint64_t offset)                                  = 0;
         // Requires DeviceFeatures::meshShader
         virtual void DispatchMesh(uint32_t x, uint32_t y, uint32_t z) = 0;
 
         // Copies
-        virtual void CopyBuffer(RhiBuffer src, RhiBuffer dst, std::span<const BufferCopy> regions) = 0;
+        virtual void CopyBuffer(RhiBuffer src, RhiBuffer dst, std::span<const BufferCopy> regions)            = 0;
         virtual void CopyBufferToImage(RhiBuffer src, RhiImage dst, std::span<const BufferImageCopy> regions) = 0;
         virtual void CopyImageToBuffer(RhiImage src, RhiBuffer dst, std::span<const BufferImageCopy> regions) = 0;
-        virtual void CopyImage(RhiImage src, RhiImage dst, std::span<const ImageCopy> regions) = 0;
-        virtual void BlitImage(RhiImage src, RhiImage dst, std::span<const ImageBlit> regions) = 0;
-        virtual void ResolveImage(RhiImage src, RhiImage dst) = 0;
-        virtual void FillBuffer(RhiBuffer dst, uint64_t offset, uint64_t size, uint32_t value) = 0;
+        virtual void CopyImage(RhiImage src, RhiImage dst, std::span<const ImageCopy> regions)                = 0;
+        virtual void BlitImage(RhiImage src, RhiImage dst, std::span<const ImageBlit> regions)                = 0;
+        virtual void ResolveImage(RhiImage src, RhiImage dst)                                                 = 0;
+        virtual void FillBuffer(RhiBuffer dst, uint64_t offset, uint64_t size, uint32_t value)                = 0;
         // Convenience; barriers handled by caller. Needs TransferSrc|TransferDst + Sampled.
         virtual void GenerateMips(RhiImage image) = 0;
 
         // Queries / debug
-        virtual void ResetQueries(RhiQueryPool pool, uint32_t first, uint32_t count) = 0;
-        virtual void WriteTimestamp(RhiQueryPool pool, uint32_t index) = 0;
-        virtual void BeginDebugGroup(const char *name, float r = 1, float g = 1, float b = 1) = 0;
-        virtual void EndDebugGroup() = 0;
+        virtual void ResetQueries(RhiQueryPool pool, uint32_t first, uint32_t count)            = 0;
+        virtual void WriteTimestamp(RhiQueryPool pool, uint32_t index)                          = 0;
+        virtual void BeginDebugGroup(const char *name, float r = 1, float g = 1, float b = 1)   = 0;
+        virtual void EndDebugGroup()                                                            = 0;
         virtual void InsertDebugMarker(const char *name, float r = 1, float g = 1, float b = 1) = 0;
 
         // Backend escape hatch: VkCommandBuffer* / ID3D12GraphicsCommandList*. Null if wrong backend.
@@ -237,7 +250,7 @@ namespace SF::RHI
     struct FenceWait
     {
         RhiFence fence{};
-        uint64_t value = 0;
+        uint64_t value     = 0;
         ShaderStage stages = ShaderStage::All; // Vulkan wait stage; ignored on D3D12
     };
     struct FenceSignal

@@ -173,8 +173,7 @@ namespace SF::Engine
         void DrawGenericAssetDetails(const std::shared_ptr<AssetBase> &asset);
         void DrawMaterialDetails(const std::shared_ptr<class MaterialAsset> &material);
 
-        template<typename TImage>
-        void DrawImageDetails(const std::shared_ptr<ImageAsset<TImage>> &asset);
+        void DrawImageDetails(const std::shared_ptr<Bitmap> &asset);
 
         template<typename T>
         void DrawActionButtons(const std::shared_ptr<T> &asset);

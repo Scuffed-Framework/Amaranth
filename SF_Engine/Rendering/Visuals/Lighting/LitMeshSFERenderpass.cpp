@@ -1,93 +1,50 @@
 #include "LitMeshSFERenderpass.hpp"
 
-#include <Assets/Bitmaps/Bitmap.hpp>
-#include <Rendering/RHI/Images/Image.hpp>
-#include <Rendering/RenderSystem.hpp>
+#include <span>
+
+#include <Assets/Materials/MaterialAsset.hpp>
+#include <Rendering/RHI/Pipelines/RenderPipelineBuilder.hpp>
+#include <Rendering/Visuals/Material/TextureUtil.hpp>
 
 namespace SF::Engine
 {
-    static VkWriteDescriptorSet WUbo(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
+    LitMeshSFERenderpass::LitMeshSFERenderpass(LightManager &lightManager, std::string colorTarget,
+                                               std::string depthTarget) :
+        lm_(lightManager), colorTarget_(std::move(colorTarget)), depthTarget_(std::move(depthTarget))
     {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet WSsbo(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    static VkWriteDescriptorSet WImg(VkDescriptorSet d, uint32_t b, const VkDescriptorImageInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_COMBINED_IMAGE_SAMPLER;
-        w.pImageInfo      = i;
-        return w;
-    }
-    static VkDescriptorImageInfo ImgInfo(const Image2d *img)
-    {
-        VkDescriptorImageInfo ii{};
-        ii.sampler     = img->GetSampler();
-        ii.imageView   = img->GetView();
-        ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        return ii;
+        fallbackWhite_  = Make1x1Image(255, 255, 255, 255); // white: albedo / pbr / emissive
+        fallbackNormal_ = Make1x1Image(128, 128, 255, 255); // flat normal: tangent-space up
     }
 
-    // Creates a 1x1 Image2d with the given RGBA bytes, fully uploaded to GPU.
-    static std::unique_ptr<Image2d> Make1x1(uint8_t r, uint8_t g, uint8_t b, uint8_t a)
+    void LitMeshSFERenderpass::Declare(PassBuilder &b)
     {
-        auto bmp   = std::make_unique<Bitmap>(UVec2{1, 1}, 4);
-        uint8_t *p = bmp->GetData().get();
-        p[0]       = r;
-        p[1]       = g;
-        p[2]       = b;
-        p[3]       = a;
-        return std::make_unique<Image2d>(
-                std::move(bmp), VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_FILTER_NEAREST,
-                VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLE_COUNT_1_BIT, false, false);
+        b.WriteColor(b.Get(colorTarget_), 0);
+        b.WriteDepth(b.Get(depthTarget_));
+
+        pipeline_ = RenderPipelineBuilder()
+                            .Shader("Shaders/Lit.shader")
+                            .VertexInput(Vertex::GetVertexInput())
+                            .Depth(RhiRenderPipeline::Depth::ReadWrite)
+                            .CullMode(RHI::CullMode::Back)
+                            .FrontFace(RHI::FrontFace::CounterClockwise)
+                            .Create(b.Targets());
+
+        materialSets_ = std::make_unique<MaterialSetCache>(
+                *pipeline_,
+                [this](const MaterialKey &key, std::vector<RHI::BindGroupEntry> &out)
+                {
+                    out.push_back(lm_.GetFrameUBO().GetBindEntry(0));
+                    out.push_back(lm_.GetLightSSBO().GetBindEntry(1));
+                    out.push_back(lm_.GetLightListSSBO().GetBindEntry(2));
+                    out.push_back(lm_.GetLightIndexSSBO().GetBindEntry(3));
+                    for (uint32_t i = 0; i < 4; ++i)
+                        out.push_back(key.textures[i]->GetBindEntry(4 + i, RHI::DescriptorType::CombinedImageSampler));
+                });
     }
 
-    LitMeshSFERenderpass::LitMeshSFERenderpass(Pipeline::Stage stage, LightManager &lightManager) :
-        EngineRenderpass(stage), lm_(lightManager)
+    void LitMeshSFERenderpass::Submit(Model &mesh, MaterialAsset &material, const Mat4 &transform)
     {
-        pipeline_ = std::make_unique<RhiRenderPipeline>(
-                stage, "Shaders/Lit.shader", std::vector<Shader::VertexInput>{Vertex::GetVertexInput()},
-                std::vector<Shader::Define>{}, RhiRenderPipeline::Mode::Polygon, RhiRenderPipeline::Depth::ReadWrite,
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT,
-                VK_FRONT_FACE_COUNTER_CLOCKWISE);
-
-        descSet_ = std::make_unique<DescriptorSet>(*pipeline_);
-
-        // Fallback textures with actual pixel data uploaded to GPU
-        fallbackWhite_  = Make1x1(255, 255, 255, 255); // white  : albedo / pbr / emissive
-        fallbackNormal_ = Make1x1(128, 128, 255, 255); // flat normal : tangent-space up
-
-        WriteFrameDescriptors();
-
-        // Prime image bindings with fallbacks : must be valid before first draw
-        MeshMaterial empty{};
-        WriteMaterialDescriptors(empty);
-    }
-
-    void LitMeshSFERenderpass::Submit(std::shared_ptr<Mesh> mesh, const MeshMaterial &material, const Mat4 &transform)
-    {
-        drawList_.push_back({std::move(mesh), material, transform});
+        drawList_.push_back({mesh, material, transform});
     }
 
     void LitMeshSFERenderpass::Submit(const MeshInstance &instance)
@@ -95,52 +52,29 @@ namespace SF::Engine
         drawList_.push_back({instance.mesh, instance.material, instance.transform});
     }
 
-    void LitMeshSFERenderpass::WriteFrameDescriptors()
-    {
-        VkDescriptorBufferInfo frameInfo{lm_.GetFrameUBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo lightInfo{lm_.GetLightSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo listInfo{lm_.GetLightListSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-        VkDescriptorBufferInfo idxInfo{lm_.GetLightIndexSSBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-
-        DescriptorSet::Update({
-                WUbo(descSet_->GetDescriptorSet(), 0, &frameInfo),
-                WSsbo(descSet_->GetDescriptorSet(), 1, &lightInfo),
-                WSsbo(descSet_->GetDescriptorSet(), 2, &listInfo),
-                WSsbo(descSet_->GetDescriptorSet(), 3, &idxInfo),
-        });
-    }
-
-    void LitMeshSFERenderpass::WriteMaterialDescriptors(const MeshMaterial &mat)
-    {
-        Image2d *albedo   = mat.albedo ? mat.albedo.get() : fallbackWhite_.get();
-        Image2d *normal   = mat.normal ? mat.normal.get() : fallbackNormal_.get();
-        Image2d *pbr      = mat.pbr ? mat.pbr.get() : fallbackWhite_.get();
-        Image2d *emissive = mat.emissive ? mat.emissive.get() : fallbackWhite_.get();
-
-        VkDescriptorImageInfo ai = ImgInfo(albedo);
-        VkDescriptorImageInfo ni = ImgInfo(normal);
-        VkDescriptorImageInfo pi = ImgInfo(pbr);
-        VkDescriptorImageInfo ei = ImgInfo(emissive);
-
-        DescriptorSet::Update({
-                WImg(descSet_->GetDescriptorSet(), 4, &ai),
-                WImg(descSet_->GetDescriptorSet(), 5, &ni),
-                WImg(descSet_->GetDescriptorSet(), 6, &pi),
-                WImg(descSet_->GetDescriptorSet(), 7, &ei),
-        });
-    }
-
-    void LitMeshSFERenderpass::Render(const CommandBuffer &commandBuffer)
+    void LitMeshSFERenderpass::Execute(PassContext &ctx)
     {
         if (drawList_.empty())
             return;
 
-        pipeline_->BindPipeline(commandBuffer);
+        RHI::CommandList &cmd = ctx.Cmd();
+        pipeline_->Bind(cmd);
+        materialSets_->BeginFrame();
 
-        for (auto &dc: drawList_)
+        const auto texture = [](const std::shared_ptr<Bitmap> &bitmap, const Image *fallback)
         {
-            WriteMaterialDescriptors(dc.material);
-            descSet_->BindDescriptor(commandBuffer); // moved inside loop, after the write
+            const Image *t = GpuTexture(bitmap);
+            return t ? t : fallback;
+        };
+
+        for (const auto &dc: drawList_)
+        {
+            MaterialKey key;
+            key.textures = {texture(dc.material.albedo.Get(), fallbackWhite_.get()),
+                            texture(dc.material.normal.Get(), fallbackNormal_.get()),
+                            texture(dc.material.pbr.Get(), fallbackWhite_.get()),
+                            texture(dc.material.emissive.Get(), fallbackWhite_.get())};
+            materialSets_->Get(key).Bind(cmd);
 
             LitPushConstants pc{};
             pc.model           = dc.transform;
@@ -150,11 +84,10 @@ namespace SF::Engine
             pc.aoFactor        = dc.material.aoFactor;
             pc.emissiveFactor  = dc.material.emissiveFactor;
 
-            vkCmdPushConstants(commandBuffer, pipeline_->GetPipelineLayout(),
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(LitPushConstants),
-                               &pc);
+            cmd.PushConstants(RHI::ShaderStage::Vertex | RHI::ShaderStage::Fragment, 0,
+                              std::as_bytes(std::span(&pc, 1)));
 
-            dc.mesh->Draw(commandBuffer);
+            dc.mesh.Draw(cmd);
         }
 
         drawList_.clear();

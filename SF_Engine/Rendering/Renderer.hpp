@@ -1,164 +1,177 @@
 #pragma once
 
-#include "FrameGraph/EngineRenderpassManager.hpp"
+#include <algorithm>
+#include <concepts>
+#include <memory>
+#include <string_view>
+#include <typeindex>
+#include <unordered_map>
+#include <utility>
+#include <vector>
+
+#include <Engine/Log/Log.hpp>
+
+#include "FrameGraph/EngineRenderpassInitRegistry.hpp"
 #include "FrameGraph/FrameGraph.hpp"
 #include "FrameGraph/FrameGraphPass.hpp"
-#include "FrameGraph/Stage.hpp"
-#include "PipelineRenderer.hpp"
+#include "FrameGraph/GraphBindGroup.hpp"
 
 namespace SF::Engine
 {
+    /**
+     * @brief Owns the frame graph and the class-based passes registered in it. Subclass it (SceneRenderer) and, in
+     * Start(), declare the images and add the passes that make up a frame. The RenderSystem then drives the graph
+     * once per frame per window: nothing here knows about render stages, subpasses or Pipeline::Stage anymore.
+     */
     class Renderer
     {
         friend class RenderSystem;
 
     public:
-        /**
-         * Creates a new renderer, fill {@link renderStages} in your subclass of this.\endlink
-         */
-        Renderer()
-        {
-            // Runs right before each pass's PreRender: performs a due async-compute join, picks the
-            // command buffer (compute queue for async passes) and records inter-pass transient barriers.
-            PassManager.SetPrePassHook(
-                    [this](const EngineRenderpass &pass, const CommandBuffer &gfx) -> const CommandBuffer &
-                    {
-                        const CommandBuffer &cmd = frameGraph.BeginPass(pass, gfx);
-                        frameGraph.EmitPassBarriers(pass, cmd);
-                        return cmd;
-                    });
-        }
+        Renderer()          = default;
         virtual ~Renderer() = default;
 
+        /// Declare images and passes. Runs once, after the swapchain exists (so Backbuffer() has a format).
         virtual void Start() = 0;
 
-        /**
-         * Run when updating the renderer manager.
-         */
+        /// Per-frame CPU update, before the graph records.
         virtual void Update() = 0;
 
-        /**
-         * Checks whether a SFERenderpass exists or not.
-         * @tparam T The SFERenderpass type.
-         * @return If the SFERenderpass has the System.
-         */
+        // ---------------------------------------------------------------- class passes (one instance per type)
+
         template<typename T>
-        bool HasSFERenderpass() const
+        [[nodiscard]] bool HasPass() const
         {
-            return PassManager.Has<T>();
+            return passes_.contains(std::type_index(typeid(T)));
+        }
+
+        template<typename T>
+        [[nodiscard]] T *GetPass() const
+        {
+            const auto it = passes_.find(std::type_index(typeid(T)));
+            return it == passes_.end() ? nullptr : static_cast<T *>(it->second.get());
         }
 
         /**
-         * Gets a SFERenderpass.
-         * @tparam T The SFERenderpass type.
-         * @return The SFERenderpass.
-         */
-        template<typename T>
-        T *GetSFERenderpass() const
-        {
-            return PassManager.Get<T>();
-        }
-
-        /**
-         * Adds a SFERenderpass.
-         * @tparam T The SFERenderpass type.
-         * @tparam Args The constructor arg types.
-         * @param pipelineStage The SFERenderpass pipeline stage.
-         * @param args The constructor arguments.
+         * Constructs a pass of type T, registers it in the graph under `name` and runs its Declare(). One
+         * instance per type; use AddPassInstance when several of a type may coexist (one per planet, say).
          */
         template<typename T, typename... Args>
-        T *AddSFERenderpass(const Pipeline::Stage &pipelineStage, Args &&...args)
+            requires std::derived_from<T, RenderPass>
+        T *AddPass(const std::string_view name, Args &&...args)
         {
-            return PassManager.Add<T>(pipelineStage, std::make_unique<T>(pipelineStage, std::forward<Args>(args)...));
+            const auto key = std::type_index(typeid(T));
+            if (const auto it = passes_.find(key); it != passes_.end())
+            {
+                Log::Error("Renderer::AddPass: a {} is already registered; returning the existing one", name);
+                return static_cast<T *>(it->second.get());
+            }
+
+            auto owned = std::make_unique<T>(std::forward<Args>(args)...);
+            T *pass    = owned.get();
+            passes_.emplace(key, std::move(owned));
+            Register(*pass, name);
+            return pass;
         }
 
+        template<typename T>
+            requires std::derived_from<T, RenderPass>
+        void RemovePass()
+        {
+            const auto it = passes_.find(std::type_index(typeid(T)));
+            if (it == passes_.end())
+                return;
+            frameGraph_.RemovePass(it->second->handle_);
+            passes_.erase(it);
+        }
+
+        // ---------------------------------------------------------------- class passes (any number per type)
+
+        /// Like AddPass, but not keyed by type: any number of instances may coexist. Resource names a pass
+        /// creates must still be unique in the graph, so instances should derive them from their own name.
+        template<typename T, typename... Args>
+            requires std::derived_from<T, RenderPass>
+        T *AddPassInstance(const std::string_view name, Args &&...args)
+        {
+            auto owned = std::make_unique<T>(std::forward<Args>(args)...);
+            T *pass    = owned.get();
+            instances_.push_back(std::move(owned));
+            Register(*pass, name);
+            return pass;
+        }
+
+        /// Removes an instance added with AddPassInstance (and its graph node). Its graph images stay registered
+        /// but are never allocated again once nothing uses them.
+        void RemovePassInstance(RenderPass *pass)
+        {
+            if (!pass)
+                return;
+            const auto it = std::ranges::find_if(instances_, [pass](const auto &p) { return p.get() == pass; });
+            if (it == instances_.end())
+                return;
+            frameGraph_.RemovePass(pass->handle_);
+            instances_.erase(it);
+        }
+
+        /// Removes every class pass (and its graph node). Lambda passes are removed with RemoveGraphPass().
+        void ClearPasses()
+        {
+            for (auto &[key, pass]: passes_)
+                frameGraph_.RemovePass(pass->handle_);
+            passes_.clear();
+            for (auto &pass: instances_)
+                frameGraph_.RemovePass(pass->handle_);
+            instances_.clear();
+        }
+
+        // ---------------------------------------------------------------- lambda passes
+
         /**
-         * Adds a lambda pass. The lambda runs once at registration (declare phase) with a
-         * PassBuilder and returns the execute function that runs every frame:
+         * Adds a lambda pass. The lambda runs once, immediately (declare phase), with a PassBuilder and returns the
+         * function executed every frame:
          *
-         *   AddGraphPass("SSR", {1, 1}, [this](PassBuilder &b) {
-         *       b.Write("hdr", ResourceUsage::ColorAttachment);
+         *   AddGraphPass("Blit", [this](PassBuilder &b) {
+         *       b.Read("hdr", ResourceUsage::SampledTexture);
+         *       b.WriteColor(b.Backbuffer(), 0);
          *       return [this](PassContext &c) { c.Submit(DrawCmd::Direct{3}); };
          *   });
          */
         template<typename DeclareFn>
             requires std::invocable<DeclareFn, PassBuilder &>
-        LambdaRenderpass *AddGraphPass(std::string_view name, const Pipeline::Stage &stage, DeclareFn &&declare)
+        PassHandle AddGraphPass(const std::string_view name, DeclareFn &&declare)
         {
-            auto owned = std::make_unique<LambdaRenderpass>(stage, frameGraph, std::string(name));
-            auto *pass = owned.get();
-            PassManager.AddAnonymous(stage, std::move(owned));
-
-            auto &node = frameGraph.AddPass(name, *pass);
-            PassBuilder builder(frameGraph, node);
-            pass->SetExecute(std::forward<DeclareFn>(declare)(builder), builder.GetPhase());
-            return pass;
+            return frameGraph_.AddPass(name, PassDeclareFn(std::forward<DeclareFn>(declare)));
         }
 
-        /**
-         * AddSFERenderpass<T> + frame graph registration in one call. If T defines
-         * `void Declare(PassBuilder &)`, it is invoked so the pass declares its own resources
-         * next to its Render()/PreRender() bodies.
-         */
-        template<typename T, typename... Args>
-        T *AddGraphRenderpass(std::string_view name, const Pipeline::Stage &stage, Args &&...args)
-        {
-            T *pass    = AddSFERenderpass<T>(stage, std::forward<Args>(args)...);
-            auto &node = frameGraph.AddPass(name, *pass);
-            if constexpr (DeclaresGraphResources<T>)
-            {
-                PassBuilder builder(frameGraph, node);
-                pass->Declare(builder);
-            }
-            return pass;
-        }
+        void RemoveGraphPass(const PassHandle handle) { frameGraph_.RemovePass(handle); }
 
-        /**
-         * Removes a SFERenderpass.
-         * @tparam T The SFERenderpass type.
-         */
-        template<typename T>
-        void RemoveSFERenderpass()
-        {
-            PassManager.Remove<T>();
-        }
+        // ---------------------------------------------------------------- misc
 
-        /**
-         * Clears all SFERenderpasses.
-         */
-        void ClearSFERenderpasss() { PassManager.Clear(); }
+        /// Runs the registered PreInit/Init hooks of all pass types (see SFERenderpassAutoInit).
+        void RunInitCallbacks() { EngineRenderpassInitRegistry::Get().RunAll(*this); }
 
-        bool IsStarted() const { return started; }
-        void SetStarted(bool s) { started = s; }
+        [[nodiscard]] bool IsStarted() const { return started_; }
+        void SetStarted(const bool started) { started_ = started; }
 
-        RhiRenderStage *GetRenderStage(uint32_t index) const
-        {
-            if (renderStages.empty() || renderStages.size() < index)
-                return nullptr;
-
-            return renderStages.at(index).get();
-        }
-
-        void AddRenderStage(std::unique_ptr<RhiRenderStage> &&renderStage)
-        {
-            renderStages.emplace_back(std::move(renderStage));
-        }
-
-        EngineRenderpassManager *GetSFERenderpassManager() { return &PassManager; }
-        /*
-                 The frame graph is opt-in per pass: only passes registered via GetFrameGraph().AddPass()
-                 are touched by Compile()'s culling/ordering/barriers. A pass never handed to the graph
-                 keeps running exactly as EngineRenderpassManager always ran it (enabled, order 0).
-                 See SceneRenderer::Start() for which passes are actually wired up and why (buffer-only
-                 passes like ClusterCullSFERenderpass are deliberately left out; the graph only models
-                 image resources today).
-        */
-        FrameGraph &GetFrameGraph() { return frameGraph; }
+        [[nodiscard]] FrameGraph &GetFrameGraph() { return frameGraph_; }
+        [[nodiscard]] const FrameGraph &GetFrameGraph() const { return frameGraph_; }
 
     private:
-        bool started = false;
-        std::vector<std::unique_ptr<RhiRenderStage>> renderStages;
-        EngineRenderpassManager PassManager;
-        FrameGraph frameGraph;
+        void Register(RenderPass &pass, const std::string_view name)
+        {
+            RenderPass *p = &pass;
+            p->graph_     = &frameGraph_;
+            p->handle_    = frameGraph_.AddPass(name,
+                                                [p](PassBuilder &b) -> PassExecuteFn
+                                                {
+                                                    p->Declare(b);
+                                                    return [p](PassContext &c) { p->Execute(c); };
+                                                });
+        }
+
+        bool started_ = false;
+        FrameGraph frameGraph_; // declared before the passes: they are destroyed first
+        std::unordered_map<std::type_index, std::unique_ptr<RenderPass>> passes_;
+        std::vector<std::unique_ptr<RenderPass>> instances_;
     };
 } // namespace SF::Engine

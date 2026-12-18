@@ -1,8 +1,9 @@
 #include "AssetPipeline.hpp"
 
 #include <Assets/Audio/AudioAsset.hpp>
+#include <Assets/Bitmaps/Bitmap.hpp>
 #include <Assets/Materials/MaterialAsset.hpp>
-#include <Assets/Models/MeshAsset.hpp>
+#include <Assets/Models/Model.hpp>
 #include <Engine/Log/Log.hpp>
 #include <Engine/Project/Project.hpp>
 #include <Gui/DnD.hpp>
@@ -13,6 +14,8 @@
 
 #include <unordered_set>
 
+#include <BuildSystem/BuildSystem.hpp>
+
 namespace SF::Engine
 {
     const AssetClassInfo &AssetBase::GetAssetClass() const
@@ -20,7 +23,7 @@ namespace SF::Engine
         if (const AssetClassInfo *info = AssetClassRegistry::Get().Find(RTTI_GetTypeName()))
             return *info;
 
-        // A class nobody registered (e.g. ImageAsset<Image3d>): still shows up, just generically.
+        // A class nobody registered still shows up, just generically.
         static const AssetClassInfo fallback = []
         {
             AssetClassInfo i;
@@ -46,30 +49,26 @@ namespace SF::Engine
         registered = true;
 
         // Temporaries: constructing an AssetRegistrar is what registers the class.
-        (void) AssetRegistrar<MeshAsset>{{.displayName = "Mesh",
-                                          .accent      = {0.35f, 0.62f, 0.95f, 1.0f},
-                                          .glyph       = ICON_MD_3D_ROTATION}};
-        (void) AssetRegistrar<MaterialAsset>{{.displayName = "Material",
-                                              .accent      = {0.35f, 0.80f, 0.40f, 1.0f},
-                                              .glyph       = ICON_MD_PALETTE}};
-        (void) AssetRegistrar<AudioAsset>{{.displayName = "Audio",
-                                           .accent      = {1.00f, 0.72f, 0.12f, 1.0f},
-                                           .glyph       = ICON_MD_AUDIO_FILE}};
-        (void) AssetRegistrar<ImageAsset<Image2d>>{{.displayName = "Texture",
-                                                    .accent      = {0.89f, 0.34f, 0.34f, 1.0f},
-                                                    .glyph       = ICON_MD_IMAGE}};
+        (void) AssetRegistrar<Model>{
+                {.displayName = "Model", .accent = {0.35f, 0.62f, 0.95f, 1.0f}, .glyph = ICON_MD_3D_ROTATION}};
+        (void) AssetRegistrar<MaterialAsset>{
+                {.displayName = "Material", .accent = {0.35f, 0.80f, 0.40f, 1.0f}, .glyph = ICON_MD_PALETTE}};
+        (void) AssetRegistrar<AudioAsset>{
+                {.displayName = "Audio", .accent = {1.00f, 0.72f, 0.12f, 1.0f}, .glyph = ICON_MD_AUDIO_FILE}};
+        (void) AssetRegistrar<Bitmap>{
+                {.displayName = "Texture", .accent = {0.89f, 0.34f, 0.34f, 1.0f}, .glyph = ICON_MD_IMAGE}};
 
         // Inspector: an AssetRef<T> field is a drop target for assets of class T.
         RegisterAssetRefDrawer<MaterialAsset>();
-        RegisterAssetRefDrawer<ImageAsset<Image2d>>();
+        RegisterAssetRefDrawer<Bitmap>();
     }
 
-    void AssetController::LoadResourceFiles() {}
+    std::vector<std::shared_ptr<AssetBase>> AssetController::LoadResourceFiles() { return ArpLoadAllAssets(); }
 
     bool AssetController::Initialize()
     {
         RegisterBuiltinFactories();
-        assets_ = std::vector<std::shared_ptr<AssetBase>>();
+        assets_ = LoadResourceFiles();
         return true;
     }
 
@@ -83,8 +82,8 @@ namespace SF::Engine
             return false;
         }
 
-        XMLNode metaRoot  = reader->GetRootNode();
-        XMLNode assetNode = metaRoot.GetChild("Asset");
+        const XMLNode metaRoot  = reader->GetRootNode();
+        const XMLNode assetNode = metaRoot.GetChild("Asset");
         if (!assetNode.IsValid())
         {
             Log::Error("AssetController: meta '{}' has no <Asset> node; skipping.", metaPath.string());
@@ -234,7 +233,7 @@ namespace SF::Engine
         return changed;
     }
 
-    void AssetController::SaveAll()
+    void AssetController::SaveAll() const
     {
         for (auto &asset: assets_)
         {
@@ -318,7 +317,7 @@ namespace SF::Engine
                              });
     }
 
-    void AssetController::SaveManifest()
+    void AssetController::SaveManifest() const
     {
         if (!ProjectManager::Get()->IsAProjectLoaded())
         {

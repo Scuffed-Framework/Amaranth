@@ -1,8 +1,7 @@
 #include "OceanTessellatedMesh.hpp"
 
-#include <Rendering/Visuals/Mesh/Vertex.hpp> // SF::Engine::PatchVertex
+#include <Rendering/Visuals/Mesh/Vertex.hpp>
 #include <cmath>
-#include <cstdio>
 #include <cstring>
 #include <stdexcept>
 
@@ -42,11 +41,10 @@ namespace SF::Engine
             }
         }
 
-        indexBuffer_ = std::make_unique<Buffer>(
-                sizeof(uint32_t) * indices.size(), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, std::as_bytes(std::span(indices)));
+        indexBuffer_ = std::make_unique<Buffer>(sizeof(uint32_t) * indices.size(), RHI::BufferUsageFlags::Index,
+                                                RHI::MemoryUsage::DeviceLocal, std::as_bytes(std::span(indices)));
 
-        std::vector<PatchVertex> vertices(vertexCount_);
+        std::vector<Vertex> vertices(vertexCount_);
 
         const float halfX = patchExtent_.x * 0.5f;
         const float halfZ = patchExtent_.y * 0.5f;
@@ -58,17 +56,16 @@ namespace SF::Engine
         {
             for (uint32_t col = 0; col < gridW; ++col)
             {
-                PatchVertex &v = vertices[row * gridW + col];
+                Vertex &v = vertices[row * gridW + col];
                 v.position =
                         Vec3(-halfX + static_cast<float>(col) * stepX, 0.0f, -halfZ + static_cast<float>(row) * stepZ);
-                v.uv     = Vec2(static_cast<float>(col) * invN, static_cast<float>(row) * invN);
-                v.normal = Vec3(0.0f, 1.0f, 0.0f);
+                v.texCoord = Vec3(static_cast<float>(col) * invN, static_cast<float>(row) * invN, 1);
+                v.normal   = Vec3(0.0f, 1.0f, 0.0f);
             }
         }
 
-        vertexBuffer_ = std::make_unique<Buffer>(
-                sizeof(PatchVertex) * vertices.size(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, std::as_bytes(std::span(vertices)));
+        vertexBuffer_ = std::make_unique<Buffer>(sizeof(Vertex) * vertices.size(), RHI::BufferUsageFlags::Vertex,
+                                                 RHI::MemoryUsage::DeviceLocal, std::as_bytes(std::span(vertices)));
     }
 
     void OceanTessellatedMesh::writeVertices(const Vec3 &origin, const Vec3 &tangentU, const Vec3 &tangentV,
@@ -76,7 +73,7 @@ namespace SF::Engine
     {
         const uint32_t gridW = patchCount_ + 1;
 
-        std::vector<PatchVertex> vertices(vertexCount_);
+        std::vector<Vertex> vertices(vertexCount_);
 
         const float halfX = patchExtent_.x * 0.5f;
         const float halfZ = patchExtent_.y * 0.5f;
@@ -99,9 +96,9 @@ namespace SF::Engine
                 const Vec3 dir       = normalize(flatPos - planetCenter);
                 const Vec3 spherePos = planetCenter + dir * planetRadius;
 
-                PatchVertex &v = vertices[row * gridW + col];
-                v.position     = spherePos;
-                v.uv           = Vec2(static_cast<float>(col) * invN, static_cast<float>(row) * invN);
+                Vertex &v  = vertices[row * gridW + col];
+                v.position = spherePos;
+                v.texCoord = Vec3(static_cast<float>(col) * invN, static_cast<float>(row) * invN, 1);
                 // Outward radial normal; Gerstner waves perturb this further
                 // in the tessellation eval / fragment stages.
                 v.normal = dir;
@@ -111,7 +108,7 @@ namespace SF::Engine
         // Rewrite the host-visible vertex buffer in place.
         void *mapped = nullptr;
         vertexBuffer_->MapMemory(&mapped);
-        std::memcpy(mapped, vertices.data(), sizeof(PatchVertex) * vertices.size());
+        std::memcpy(mapped, vertices.data(), sizeof(Vertex) * vertices.size());
         vertexBuffer_->FlushMemory();
         vertexBuffer_->UnmapMemory();
     }
@@ -144,13 +141,13 @@ namespace SF::Engine
         writeVertices(surfacePoint, tangentU, tangentV, planetCenter, planetRadius);
     }
 
-    void OceanTessellatedMesh::Draw(const CommandBuffer &cmd, uint32_t instanceCount) const
+    void OceanTessellatedMesh::Draw(RHI::CommandList &cmd, uint32_t instanceCount) const
     {
-        VkBuffer vb      = vertexBuffer_->GetBuffer();
-        VkDeviceSize off = 0;
-        vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &off);
-        vkCmdBindIndexBuffer(cmd, indexBuffer_->GetBuffer(), 0, VK_INDEX_TYPE_UINT32);
-        vkCmdDrawIndexed(cmd, indexCount_, instanceCount, 0, 0, 0);
+        RHI::RhiBuffer vb = vertexBuffer_->GetBuffer();
+        uint64_t off      = 0;
+        cmd.BindVertexBuffers(0, std::span{&vb, 1}, std::span{&off, 1});
+        cmd.BindIndexBuffer(indexBuffer_->GetBuffer(), 0, RHI::IndexType::U32);
+        cmd.DrawIndexed(indexCount_, instanceCount, 0, 0, 0);
     }
 
 } // namespace SF::Engine

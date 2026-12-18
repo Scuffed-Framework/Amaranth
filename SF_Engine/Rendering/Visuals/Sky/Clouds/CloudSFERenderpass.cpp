@@ -1,262 +1,159 @@
-#include <Gui/ImGui/ocornut/imgui.h>
+#include "CloudSFERenderpass.hpp"
 
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSetBuilder.hpp>
-#include <Rendering/RenderSystem.hpp>
+#include <Gui/ImGui/ocornut/imgui.h>
+#include <Rendering/Camera/Camera.hpp>
+#include <Rendering/RHI/Pipelines/RenderPipelineBuilder.hpp>
 #include <Rendering/SharedFunctions.hpp>
 #include <Rendering/SharedSamplers.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/LUT/AtmoLUTs.hpp>
-#include "CloudSFERenderpass.hpp"
 
 namespace SF::Engine
 {
     bool CloudSFERenderpass::isWindowOpen = true;
 
-    CloudSFERenderpass::CloudSFERenderpass(const Pipeline::Stage &stage, const std::shared_ptr<AtmosphereData> &data) :
-        EngineRenderpass(stage), data_(std::make_shared<AtmosphereData>(*data))
+    CloudSFERenderpass::CloudSFERenderpass(const std::shared_ptr<AtmosphereData> &data, std::string name) :
+        name_(std::move(name)), data_(std::make_shared<AtmosphereData>(*data))
     {
-        SetOrder(100);
         uiHandle = UIRegistry::Get().Register([this] { DrawImGuiPanel(); });
 
         atmoUBO_   = std::make_unique<UniformBuffer>(sizeof(AtmosphereFrameUBO));
         CloudData_ = std::make_unique<UniformBuffer>(sizeof(CloudData));
 
-        cloudNoise_ = std::make_unique<CloudNoiseLUTs>(128, 128, 128);
-        {
-            CommandBuffer cmd(true);
-            cloudNoise_->Bake(cmd);
-            cmd.SubmitIdle();
-        }
-
-        auto fullRes = UVec2(GetScreenSize());
-        UVec2 quarterRes{fullRes.x / 4, fullRes.y / 4};
-
-        raymarchPipeline_    = std::make_unique<ComputePipeline>("Shaders/Clouds/RaymarchClouds.shader");
-        reconstructPipeline_ = std::make_unique<ComputePipeline>("Shaders/Clouds/Reconstruct.shader");
-        compositePipeline_   = std::make_unique<ComputePipeline>("Shaders/Clouds/Composite.shader");
-
-        raymarchSet_ = std::make_unique<DescriptorSet>(*raymarchPipeline_);
-        for (uint32_t i = 0; i < kFramesInFlight; ++i)
-        {
-            reconstructSet_[i] = std::make_unique<DescriptorSet>(*reconstructPipeline_);
-            compositeSet_[i]   = std::make_unique<DescriptorSet>(*compositePipeline_);
-        }
-
-        // Create a 1x1 dummy texture for frame 0 history fallback
-        dummyTexture_ = std::make_unique<Image2d>(UVec2{1, 1}, VK_FORMAT_R16G16B16A16_SFLOAT,
-                                                  VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                                  VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT);
-        {
-            CommandBuffer cmd(true);
-
-            Image::InsertImageMemoryBarrier(cmd, dummyTexture_->GetImage(), 0, VK_ACCESS_TRANSFER_WRITE_BIT,
-                                            VK_IMAGE_LAYOUT_UNDEFINED, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                            VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-
-            VkClearColorValue clearColor{};
-            clearColor.float32[0] = 0.0f;
-            clearColor.float32[1] = 0.0f;
-            clearColor.float32[2] = 0.0f;
-            clearColor.float32[3] = 1.0f;
-            constexpr VkImageSubresourceRange range{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-            vkCmdClearColorImage(cmd, dummyTexture_->GetImage(), VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL, &clearColor, 1,
-                                 &range);
-
-            Image::InsertImageMemoryBarrier(cmd, dummyTexture_->GetImage(), VK_ACCESS_TRANSFER_WRITE_BIT,
-                                            VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_TRANSFER_DST_OPTIMAL,
-                                            VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_TRANSFER_BIT,
-                                            VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1,
-                                            0);
-
-            cmd.SubmitIdle();
-        }
-        dummyTexture_->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        // Create images - constructor transitions UNDEFINED -> GENERAL
-        cloudRenderRT_ = std::make_unique<Image2d>(quarterRes, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        cloudDepthRT_  = std::make_unique<Image2d>(quarterRes, VK_FORMAT_R32_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        cloudFogRT_    = std::make_unique<Image2d>(quarterRes, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                   VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-
-        for (uint32_t i = 0; i < kFramesInFlight; ++i)
-        {
-            // TRANSFER_DST: the history ring is cleared once below so every descriptor set can point at real history
-            // from frame 0.
-            constexpr VkImageUsageFlags kReconUsage =
-                    VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT;
-            reconColor_[i] = std::make_unique<Image2d>(fullRes, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                       kReconUsage);
-            reconDepth_[i] =
-                    std::make_unique<Image2d>(fullRes, VK_FORMAT_R32_SFLOAT, VK_IMAGE_LAYOUT_GENERAL, kReconUsage);
-            reconFog_[i] = std::make_unique<Image2d>(fullRes, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                     kReconUsage);
-        }
-
-        // Transition all images to SHADER_READ_ONLY_OPTIMAL before BindDescriptors()
-        {
-            CommandBuffer cmd(true);
-
-            TransitionToReadOnly(cmd, cloudRenderRT_.get());
-            TransitionToReadOnly(cmd, cloudDepthRT_.get());
-            TransitionToReadOnly(cmd, cloudFogRT_.get());
-
-            for (uint32_t i = 0; i < kFramesInFlight; ++i)
-            {
-                // History ring starts as "no cloud": colour/fog (0,0,0,1) = no light, transmittance 1; depth r = 0
-                // (far). Cleared so every reconstruct descriptor set can point at real history from frame 0 (no dummy
-                // swap).
-                VkClearColorValue clearVal{};
-                clearVal.float32[3] = 1.0f;
-                constexpr VkImageSubresourceRange clearRange{VK_IMAGE_ASPECT_COLOR_BIT, 0, 1, 0, 1};
-
-                for (Image2d *img: {reconColor_[i].get(), reconDepth_[i].get(), reconFog_[i].get()})
-                {
-                    vkCmdClearColorImage(cmd, img->GetImage(), VK_IMAGE_LAYOUT_GENERAL, &clearVal, 1, &clearRange);
-                    Image::InsertImageMemoryBarrier(
-                            cmd, img->GetImage(), VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                            VK_PIPELINE_STAGE_TRANSFER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                            VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-                }
-            }
-
-            cmd.SubmitIdle();
-        }
-
-        // Update CPU-side layout tracking
-        cloudRenderRT_->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        cloudDepthRT_->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        cloudFogRT_->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        for (uint32_t i = 0; i < kFramesInFlight; ++i)
-        {
-            reconColor_[i]->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            reconDepth_[i]->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            reconFog_[i]->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-        }
-
-        // Private composite target (premultiplied cloud colour). Render() blends it into "hdr".
-        // Compositing straight onto "hdr" from PreRender is wiped by stage 1's render-pass clear.
-        cloudCompositeRT_ = std::make_unique<Image2d>(fullRes, VK_FORMAT_R16G16B16A16_SFLOAT, VK_IMAGE_LAYOUT_GENERAL,
-                                                      VK_IMAGE_USAGE_STORAGE_BIT | VK_IMAGE_USAGE_SAMPLED_BIT);
-        {
-            CommandBuffer cmd(true);
-            Image::InsertImageMemoryBarrier(cmd, cloudCompositeRT_->GetImage(), 0, VK_ACCESS_SHADER_READ_BIT,
-                                            VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                                            VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                            VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-            cmd.SubmitIdle();
-        }
-        cloudCompositeRT_->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-
-        blitPipeline_ = std::make_unique<RhiRenderPipeline>(
-                stage, "Shaders/Clouds/CloudBlit.shader", std::vector<Shader::VertexInput>{},
-                std::vector<Shader::Define>{}, RhiRenderPipeline::Mode::Polygon, RhiRenderPipeline::Depth::None,
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_FILL, VK_CULL_MODE_NONE,
-                VK_FRONT_FACE_COUNTER_CLOCKWISE, false);
-        blitSet_ = std::make_unique<DescriptorSet>(*blitPipeline_);
-        DescriptorSetWriteBuilder(*blitSet_, *blitPipeline_)
-                .CombinedImageSampler(1, cloudCompositeRT_->GetView(), cloudCompositeRT_->GetSampler(),
-                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .Build()
-                .Apply();
-
-        // NOW call BindDescriptors() since images are already in SHADER_READ_ONLY_OPTIMAL
-        BindDescriptors();
+        cloudNoise_ = std::make_unique<CloudNoiseLUTs>(128, 128, 128); // baked (blocking) in its constructor
 
         isWindowOpen = true;
     }
 
-    void CloudSFERenderpass::BindDescriptors() const
+    void CloudSFERenderpass::Declare(PassBuilder &b)
     {
-        // --- Raymarch set ---
-        const auto *apLut = AtmoLUTs::Get().GetAerialPerspectiveLUT();
+        using U = ResourceUsage;
+        using F = RHI::ImageFormat;
 
-        DescriptorSetWriteBuilder(*raymarchSet_, *raymarchPipeline_)
-                .Image(2, cloudRenderRT_->GetView(), VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                .Image(6, cloudNoise_->GetBaseTexture()->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .Image(7, cloudNoise_->GetDetailTexture()->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .Image(8, cloudNoise_->GetWeatherTexture()->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .Image(9, cloudNoise_->GetCurlTexture()->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                // Atmosphere LUTs: were missing -> inTransmittanceLut/inSkyViewLut/inMultiScatterLUT unbound -> all
-                // cloud lighting zero
-                .Image(10, AtmoLUTs::Get().GetTransmittanceLUT()->GetTexture()->GetView(),
-                       VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .CombinedImageSampler(20, AtmoLUTs::Get().GetSkyViewLUT()->GetTexture()->GetView(),
-                                      SharedSamplers::GetLinearClampSampler(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .CombinedImageSampler(27, AtmoLUTs::Get().GetMultiScatterLUT()->GetTexture()->GetView(),
-                                      SharedSamplers::GetLinearClampSampler(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                // Aerial perspective froxel volume + range: the same three resources Atmosphere.shader samples for
-                // geometry. Baked in AtmosphereSFERenderpass::PreRender (order 1) before this pass (order 100), and
-                // left in SHADER_READ_ONLY_OPTIMAL by AerialPerspectiveLUT::Bake. Own samplers, as the atmosphere pass
-                // does.
-                .CombinedImageSampler(30, apLut->GetAerialPerspectiveColorRGBTransR()->GetView(),
-                                      apLut->GetAerialPerspectiveColorRGBTransR()->GetSampler(),
-                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .CombinedImageSampler(32, apLut->GetAerialPerspectiveTransGB()->GetView(),
-                                      apLut->GetAerialPerspectiveTransGB()->GetSampler(),
-                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .CombinedImageSampler(33, apLut->GetAerialPerspectiveRange()->GetView(),
-                                      apLut->GetAerialPerspectiveRange()->GetSampler(),
-                                      VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                .Image(14, cloudDepthRT_->GetView(), VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                .Image(22, cloudFogRT_->GetView(), VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                .Buffer(21, CloudData_->GetBuffer())
-                .Buffer(29, atmoUBO_->GetBuffer())
-                .Build()
-                .Apply();
+        // ---- inputs
+        const ResourceHandle depth   = b.Read(b.Get("gbuf_depth"), U::SampledTexture);
+        const ResourceHandle skyView = b.Read(b.Get("skyview_lut"), U::SampledTexture);
+        const ResourceHandle apColor = b.Read(b.Get("aerial_color"), U::SampledTexture);
+        const ResourceHandle apTrans = b.Read(b.Get("aerial_trans"), U::SampledTexture);
+        const ResourceHandle apRange = b.Read(b.Get("aerial_range"), U::SampledTexture);
 
-        BindSharedCameraData(31, 1, raymarchSet_.get(), raymarchPipeline_.get());
-
-        for (uint32_t i = 0; i < kFramesInFlight; ++i)
+        // ---- quarter-res march targets (transient)
+        const auto quarter = [&](const std::string &base, const F format)
         {
-            // --- Reconstruct set: fully static. Slot i writes recon[i] and reads recon[i-1] as history, both fixed per
-            // slot, and layouts are fixed too (write target GENERAL after the pre-dispatch barrier, history READ_ONLY).
-            // Never re-write these per frame: without UPDATE_AFTER_BIND that is invalid while a submit using the set is
-            // pending.
-            const uint32_t hist = (i + kFramesInFlight - 1) % kFramesInFlight;
+            GraphImageDesc d;
+            d.format = format;
+            d.scale  = 0.25f;
+            return b.Create(b.NewImage(base + name_, d), U::StorageWrite);
+        };
+        cloudRender_                    = quarter("cloud_render_", F::RGBA16Float);
+        const ResourceHandle cloudDepth = quarter("cloud_depth_", F::R32Float);
+        const ResourceHandle cloudFog   = quarter("cloud_fog_", F::RGBA16Float);
 
-            DescriptorSetWriteBuilder(*reconstructSet_[i], *reconstructPipeline_)
-                    .Image(3, cloudRenderRT_->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Image(15, cloudDepthRT_->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Image(23, cloudFogRT_->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Buffer(21, CloudData_->GetBuffer())
-                    .Buffer(29, atmoUBO_->GetBuffer())
-                    // Initialize write targets with GENERAL layout
-                    .Image(12, reconColor_[i]->GetView(), VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                    .Image(16, reconDepth_[i]->GetView(), VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                    .Image(24, reconFog_[i]->GetView(), VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                    // History = previous slot's reconstruction (cleared in the ctor, so valid from frame 0)
-                    .Image(18, reconColor_[hist]->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Image(19, reconDepth_[hist]->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Image(26, reconFog_[hist]->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Build()
-                    .Apply();
-            BindSharedCameraData(31, 1, reconstructSet_[i].get(), reconstructPipeline_.get());
+        // ---- full-res composite (premultiplied cloud color; the blit pass draws it into "hdr")
+        {
+            GraphImageDesc d;
+            d.format   = F::RGBA16Float;
+            composite_ = b.Create(b.NewImage("cloud_composite_" + name_, d), U::StorageWrite);
+        }
 
-            // --- Composite set: static too, except scene depth (binding 4), which PreRender rewrites only when the
-            // attachment changes (after a vkDeviceWaitIdle). The simplified Composite.shader no longer reads the
-            // transmittance/multiscatter LUTs, CloudData, AtmosphereFrameUBO or camera UBO; the builder skips bindings
-            // that aren't in its layout.
-            DescriptorSetWriteBuilder(*compositeSet_[i], *compositePipeline_)
-                    .Image(0, cloudCompositeRT_->GetView(), VK_IMAGE_LAYOUT_GENERAL, VK_DESCRIPTOR_TYPE_STORAGE_IMAGE)
-                    .Image(13, reconColor_[i]->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Image(17, reconDepth_[i]->GetView(),
-                           VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL) // cloud hit depth, for occluding geometry
-                    .Image(25, reconFog_[i]->GetView(), VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL)
-                    .Build()
-                    .Apply();
+        // ---- temporal history: persistent ping-pong, initialized to "no cloud" (zero light, transmittance 1)
+        const auto history = [&](const std::string &base, const int i, const F format)
+        {
+            GraphImageDesc d;
+            d.format          = format;
+            d.persistent      = true;
+            d.clearOnAllocate = true;
+            d.clearValue      = {0.0f, 0.0f, 0.0f, 1.0f};
+            return b.Write(b.NewImage(base + std::to_string(i) + "_" + name_, d), U::StorageWrite);
+        };
+        ResourceHandle reconDepth[2], reconFog[2];
+        for (int i = 0; i < 2; ++i)
+        {
+            reconColor_[i] = history("cloud_recon_color_", i, F::RGBA16Float);
+            reconDepth[i]  = history("cloud_recon_depth_", i, F::R32Float);
+            reconFog[i]    = history("cloud_recon_fog_", i, F::RGBA16Float);
+        }
+
+        // ---- pipelines
+        raymarchPipeline_    = std::make_unique<ComputePipeline>("Shaders/Clouds/RaymarchClouds.shader"_asset);
+        reconstructPipeline_ = std::make_unique<ComputePipeline>("Shaders/Clouds/Reconstruct.shader"_asset);
+        compositePipeline_   = std::make_unique<ComputePipeline>("Shaders/Clouds/Composite.shader"_asset);
+
+        // ---- bindings. Images this pass writes are in General for the whole pass (sampled reads of them use the
+        // General layout); inputs from earlier passes are ShaderReadOnly. Bindings a shader no longer declares are
+        // skipped by GraphBindGroup.
+        constexpr auto kGeneral = RHI::ImageLayout::General;
+        const FrameGraph &graph = b.Graph();
+
+        const RHI::BindGroupEntry cloudUbo = CloudData_->GetBindEntry(21);
+        const RHI::BindGroupEntry atmoUbo  = atmoUBO_->GetBindEntry(29);
+        const RHI::BindGroupEntry camera   = GetSharedCameraBuffer().GetBindEntry(31);
+
+        AtmoLUTs &luts = AtmoLUTs::Get();
+        const auto *ap = luts.GetAerialPerspectiveLUT();
+
+        RHI::BindGroupEntry multiScatter =
+                luts.GetMultiScatterLUT()->GetTexture()->GetBindEntry(27, RHI::DescriptorType::CombinedImageSampler);
+        multiScatter.sampler = SharedSamplers::GetLinearClampSampler();
+
+        // Raymarch
+        raymarchSet_ = std::make_unique<GraphBindGroup>(*raymarchPipeline_, graph);
+        raymarchSet_->Entry(cloudUbo)
+                .Entry(atmoUbo)
+                .Entry(camera)
+                .Storage(2, cloudRender_)
+                .Storage(14, cloudDepth)
+                .Storage(22, cloudFog)
+                .Sampled(4, depth) // clip against scene depth (geometry inside / in front of the layer)
+                .Entry(cloudNoise_->GetBaseTexture()->GetBindEntry(6, RHI::DescriptorType::SampledImage))
+                .Entry(cloudNoise_->GetDetailTexture()->GetBindEntry(7, RHI::DescriptorType::SampledImage))
+                .Entry(cloudNoise_->GetWeatherTexture()->GetBindEntry(8, RHI::DescriptorType::SampledImage))
+                .Entry(cloudNoise_->GetCurlTexture()->GetBindEntry(9, RHI::DescriptorType::SampledImage))
+                // Atmosphere LUTs: without these inTransmittanceLut/inSkyViewLut/inMultiScatterLUT are unbound and
+                // all cloud lighting is zero.
+                .Entry(luts.GetTransmittanceLUT()->GetTexture()->GetBindEntry(10, RHI::DescriptorType::SampledImage))
+                .SampledWith(20, skyView, SharedSamplers::GetLinearClampSampler())
+                .Entry(multiScatter)
+                // Aerial perspective froxel volume + range: the same three resources Atmosphere.shader samples for
+                // geometry, baked earlier this frame by the atmosphere pass. Own samplers, as the atmosphere does.
+                .SampledWith(30, apColor, ap->GetAerialPerspectiveColorRGBTransR()->GetSampler())
+                .SampledWith(32, apTrans, ap->GetAerialPerspectiveTransGB()->GetSampler())
+                .SampledWith(33, apRange, ap->GetAerialPerspectiveRange()->GetSampler());
+
+        for (int p = 0; p < 2; ++p)
+        {
+            const int hist = 1 - p;
+
+            // Reconstruct: slot p writes recon[p] and reads recon[hist] as history.
+            reconstructSet_[p] = std::make_unique<GraphBindGroup>(*reconstructPipeline_, graph);
+            reconstructSet_[p]
+                    ->Entry(cloudUbo)
+                    .Entry(atmoUbo)
+                    .Entry(camera)
+                    .Sampled(3, cloudRender_, kGeneral)
+                    .Sampled(15, cloudDepth, kGeneral)
+                    .Sampled(23, cloudFog, kGeneral)
+                    .Storage(12, reconColor_[p])
+                    .Storage(16, reconDepth[p])
+                    .Storage(24, reconFog[p])
+                    .Sampled(18, reconColor_[hist], kGeneral)
+                    .Sampled(19, reconDepth[hist], kGeneral)
+                    .Sampled(26, reconFog[hist], kGeneral);
+
+            // Composite: reads this frame's reconstruction, writes the premultiplied composite.
+            compositeSet_[p] = std::make_unique<GraphBindGroup>(*compositePipeline_, graph);
+            compositeSet_[p]
+                    ->Storage(0, composite_)
+                    .Sampled(13, reconColor_[p], kGeneral)
+                    .Sampled(17, reconDepth[p], kGeneral) // cloud hit depth, for occluding geometry
+                    .Sampled(25, reconFog[p], kGeneral)
+                    .Sampled(4, depth);
         }
     }
 
     void CloudSFERenderpass::SetFrameData(const Mat4 &invProj, const Mat4 &invView, const Vec3 &cameraPos,
-                                          const Vec3 &planetPos, const Vec3 &sunDir, const Vec2 screenSize)
+                                          const Vec3 &planetPos, const Vec3 &sunDir, const Vec2 screenSize) const
     {
         const Vec3 sd = length(sunDir) > 1e-6f ? normalize(sunDir) : Vec3(0.577f, 0.577f, 0.577f);
-        cachedSunDir_ = sd;
 
         const float ruToM = data_->params.bottomRadius / data_->params.renderUnitRadius;
         const Vec3 pos    = (cameraPos - planetPos) * ruToM;
@@ -273,171 +170,41 @@ namespace SF::Engine
         data_->ubo.sunCol           = Vec4(1);
     }
 
-    void CloudSFERenderpass::PreRender(const CommandBuffer &cmd)
+    void CloudSFERenderpass::Execute(PassContext &ctx)
     {
+        drawThisFrame_ = false;
         if (!enabled)
             return;
 
-        const auto *rs  = RenderSystem::Get();
-        auto *depthDesc = rs->GetAttachment("gbuf_depth");
-        auto *colorDesc = rs->GetAttachment("hdr");
-        auto *depthImg  = dynamic_cast<const ImageDepth *>(depthDesc);
-        auto *colorImg  = dynamic_cast<const Image2d *>(colorDesc);
-        if (!depthImg || !colorImg)
+        const uint32_t cur         = parity_;
+        const GraphImage quarter   = ctx.Get(cloudRender_);
+        const GraphImage recon     = ctx.Get(reconColor_[cur]);
+        const GraphImage composite = ctx.Get(composite_);
+        if (!quarter || !recon || !composite)
             return;
-
-        const uint32_t cur = frameSlot_ % kFramesInFlight;
-        drawThisFrame_     = false;
-
-        // Composite writes a private RT (never "hdr"): READ_ONLY -> GENERAL for the compute write.
-        Image::InsertImageMemoryBarrier(cmd, cloudCompositeRT_->GetImage(), VK_ACCESS_SHADER_READ_BIT,
-                                        VK_ACCESS_SHADER_WRITE_BIT, cloudCompositeRT_->GetLayout(),
-                                        VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT,
-                                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-        cloudCompositeRT_->SetLayout(VK_IMAGE_LAYOUT_GENERAL);
-
-        // Descriptor sets are written once in BindDescriptors(). Only the scene depth view can change (resize);
-        // rewriting a set a pending submit still uses is invalid (no UPDATE_AFTER_BIND), so idle first and only on
-        // change.
-        {
-            const uint64_t generation = RenderSystem::Get()->GetAttachmentGeneration();
-            if (generation != lastAttachmentGeneration_ || depthImg != lastDepthImg_)
-            {
-                vkDeviceWaitIdle(RenderSystem::Get()->GetLogicalDevice()->GetLogicalDevice());
-                for (const auto &i: compositeSet_)
-                {
-                    DescriptorSetWriteBuilder(*i, *compositePipeline_)
-                            .Image(4, depthImg->GetView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
-                            .Build()
-                            .Apply();
-                }
-                // The raymarch clips against scene depth too (geometry inside/in front of the layer).
-                DescriptorSetWriteBuilder(*raymarchSet_, *raymarchPipeline_)
-                        .Image(4, depthImg->GetView(), VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL)
-                        .Build()
-                        .Apply();
-                lastAttachmentGeneration_ = generation;
-                lastDepthImg_             = depthImg;
-            }
-        }
 
         totalTime_ += 0.016f;
         atmoUBO_->Update(data_->ubo);
         UpdateCloudData();
 
-        auto qext = cloudRenderRT_->GetExtent();
-        auto fext = colorImg->GetExtent();
+        RHI::CommandList &cmd = ctx.Cmd();
+        SharedSamplers::Bind(cmd, 1);
 
+        const auto dispatch = [&](ComputePipeline &pipeline, GraphBindGroup &set, const GraphImage &extent)
         {
-            Image2d *quarterImages[3] = {cloudRenderRT_.get(), cloudDepthRT_.get(), cloudFogRT_.get()};
+            pipeline.Bind(cmd);
+            set.Bind(cmd);
+            pipeline.Dispatch(cmd, UVec3{extent.width, extent.height, 1u},
+                              {/*LOCAL_X=*/8, /*LOCAL_Y=*/8, /*LOCAL_Z=*/1});
+            ctx.StorageBarrier(); // the next stage reads what this one wrote
+        };
 
-            // Pre-write barriers: transition to GENERAL
-            for (auto &quarterImage: quarterImages)
-            {
+        dispatch(*raymarchPipeline_, *raymarchSet_, quarter);
+        dispatch(*reconstructPipeline_, *reconstructSet_[cur], recon);
+        dispatch(*compositePipeline_, *compositeSet_[cur], composite);
 
-                Image::InsertImageMemoryBarrier(
-                        cmd, quarterImage->GetImage(), VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                        quarterImage->GetLayout(), VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-                quarterImage->SetLayout(VK_IMAGE_LAYOUT_GENERAL);
-            }
-
-            // Dispatch raymarch
-            raymarchPipeline_->BindPipeline(cmd);
-            raymarchSet_->BindDescriptor(cmd);
-            SharedSamplers::BindSharedSamplerSet(cmd, raymarchPipeline_->GetPipelineLayout(),
-                                                 VK_PIPELINE_BIND_POINT_COMPUTE);
-            raymarchPipeline_->Dispatch(cmd, UVec3(qext.x, qext.y, 1), {/*LOCAL_X=*/8, /*LOCAL_Y=*/8, /*LOCAL_Z=*/1});
-
-            // Post-write barriers: transition to SHADER_READ_ONLY_OPTIMAL
-            for (auto &quarterImage: quarterImages)
-            {
-                Image::InsertImageMemoryBarrier(
-                        cmd, quarterImage->GetImage(), VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-                quarterImage->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            }
-
-            // Global memory barrier to ensure writes are visible
-            VkMemoryBarrier memoryBarrier{};
-            memoryBarrier.sType         = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
-            memoryBarrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
-            memoryBarrier.dstAccessMask = VK_ACCESS_SHADER_READ_BIT;
-            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, 0, 1,
-                                 &memoryBarrier, 0, nullptr, 0, nullptr);
-        }
-
-        {
-            Image2d *reconTargets[3] = {reconColor_[cur].get(), reconDepth_[cur].get(), reconFog_[cur].get()};
-            for (auto &reconTarget: reconTargets)
-            {
-                const VkImageLayout currentLayout = reconTarget->GetLayout();
-
-                Image::InsertImageMemoryBarrier(
-                        cmd, reconTarget->GetImage(), VK_ACCESS_SHADER_READ_BIT, VK_ACCESS_SHADER_WRITE_BIT,
-                        currentLayout, VK_IMAGE_LAYOUT_GENERAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-                reconTarget->SetLayout(VK_IMAGE_LAYOUT_GENERAL);
-            }
-        }
-
-        reconstructPipeline_->BindPipeline(cmd);
-        reconstructSet_[cur]->BindDescriptor(cmd);
-        SharedSamplers::BindSharedSamplerSet(cmd, reconstructPipeline_->GetPipelineLayout(),
-                                             VK_PIPELINE_BIND_POINT_COMPUTE);
-        reconstructPipeline_->Dispatch(cmd, UVec3(fext),
-                                       {/*LOCAL_X=*/8, /*LOCAL_Y=*/8,
-                                        /*LOCAL_Z=*/1});
-
-        // Transition reconstruction outputs to SHADER_READ_ONLY_OPTIMAL
-        {
-            Image2d *reconImages[3] = {reconColor_[cur].get(), reconDepth_[cur].get(), reconFog_[cur].get()};
-            for (auto &reconImage: reconImages)
-            {
-                /*
-                Image::InsertImageMemoryBarrier(
-                        cmd, reconImage->GetImage(), VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT,
-                        VK_IMAGE_LAYOUT_GENERAL, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                        VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                        VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-                        */
-
-                // TransitionToReadOnly(cmd, reconImage);
-                reconImage->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
-            }
-        }
-
-        compositePipeline_->BindPipeline(cmd);
-        compositeSet_[cur]->BindDescriptor(cmd);
-        SharedSamplers::BindSharedSamplerSet(cmd, compositePipeline_->GetPipelineLayout(),
-                                             VK_PIPELINE_BIND_POINT_COMPUTE);
-        {
-            const auto cext = cloudCompositeRT_->GetExtent();
-            compositePipeline_->Dispatch(cmd, UVec3(cext.x, cext.y, 1), {/*LOCAL_X=*/8, /*LOCAL_Y=*/8, /*LOCAL_Z=*/1});
-        }
-
-        // Composite RT: GENERAL -> READ_ONLY for Render()'s fragment-shader blit.
-        Image::InsertImageMemoryBarrier(cmd, cloudCompositeRT_->GetImage(), VK_ACCESS_SHADER_WRITE_BIT,
-                                        VK_ACCESS_SHADER_READ_BIT, VK_IMAGE_LAYOUT_GENERAL,
-                                        VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
-                                        VK_PIPELINE_STAGE_FRAGMENT_SHADER_BIT, VK_IMAGE_ASPECT_COLOR_BIT, 1, 0, 1, 0);
-        cloudCompositeRT_->SetLayout(VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL);
         drawThisFrame_ = true;
-
-        ++frameSlot_;
-        ++framesSinceStart_;
-    }
-
-    void CloudSFERenderpass::Render(const CommandBuffer &cmd)
-    {
-        if (!enabled || !drawThisFrame_)
-            return;
-
-        blitPipeline_->BindPipeline(cmd);
-        blitSet_->BindDescriptor(cmd);
-        vkCmdDraw(cmd, 3, 1, 0, 0);
+        parity_ ^= 1u;
     }
 
     void CloudSFERenderpass::UpdateCloudData()
@@ -479,6 +246,39 @@ namespace SF::Engine
         CloudData_->Update(ubo);
     }
 
+    // ------------------------------------------------------------------------------------------------------------
+    // Blit
+    // ------------------------------------------------------------------------------------------------------------
+
+    CloudBlitPass::CloudBlitPass(CloudSFERenderpass &clouds) : clouds_(clouds) {}
+
+    void CloudBlitPass::Declare(PassBuilder &b)
+    {
+        const ResourceHandle composite = b.Read(clouds_.GetCompositeResource(), ResourceUsage::SampledTexture);
+        b.WriteColor(b.Get("hdr"), 0);
+
+        pipeline_ = RenderPipelineBuilder()
+                            .Shader("Shaders/Clouds/CloudBlit.shader")
+                            .Depth(RhiRenderPipeline::Depth::None)
+                            .CullMode(RHI::CullMode::None)
+                            .FrontFace(RHI::FrontFace::CounterClockwise)
+                            .Create(b.Targets());
+
+        bindings_ = std::make_unique<GraphBindGroup>(*pipeline_, b.Graph());
+        bindings_->SampledWith(1, composite, SharedSamplers::GetLinearClampSampler(), RHI::ImageLayout::ShaderReadOnly);
+    }
+
+    void CloudBlitPass::Execute(PassContext &ctx)
+    {
+        if (!clouds_.DrawThisFrame())
+            return;
+
+        RHI::CommandList &cmd = ctx.Cmd();
+        pipeline_->Bind(cmd);
+        bindings_->Bind(cmd);
+        cmd.Draw(3, 1, 0, 0);
+    }
+
     void CloudSFERenderpass::DrawImGuiPanel()
     {
         if (!isWindowOpen)
@@ -513,5 +313,4 @@ namespace SF::Engine
         ImGui::SliderInt("2D Column Samples", &twoDColumnSamples, 2, 16);
         ImGui::End();
     }
-
 } // namespace SF::Engine

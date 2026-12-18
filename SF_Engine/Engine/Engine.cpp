@@ -6,6 +6,8 @@
 #include <ranges>
 #include <string_view>
 #include <tracy/Tracy.hpp>
+#include "Log/Log.hpp"
+
 
 #ifdef Always
     #undef Always
@@ -34,7 +36,7 @@ namespace SF::Engine
         InitializeStage(ModuleStartupStage::OnEngineInit);
 
         // Nothing game-specific happens here anymore: no GameInstance, no startup scene.
-        // The application attaches afterwards and decides (see LoadStartupScene).
+        // The application attaches afterward and decides (see LoadStartupScene).
     }
 
     Engine::~Engine()
@@ -171,23 +173,16 @@ namespace SF::Engine
             FrameMark;
         }
 
-        // Drain the GPU BEFORE anything is torn down. The loop exits with up to a few frames still
-        // in flight; destroying an image a pending command buffer still references
-        // (VUID-vkDestroyImage-image-01000) is what lost the device at shutdown before.
-        if (VkResult r = vkDeviceWaitIdle(*RenderSystem::Get()->GetLogicalDevice()); r < 0)
-        {
-            Log::Critical("[Engine::Run] vkDeviceWaitIdle at loop exit failed: {}", RenderSystem::StrVkResult(r));
-            RenderSystem::CheckVkResult(r);
-        }
+        RenderSystem::Get()->GetLogicalDevice()->WaitIdle();
 
         // Give the application its chance to release GPU resources while every module is alive.
         if (app)
             app->OnShutdown();
 
-        return EXIT_SUCCESS;
+        return 0;
     }
 
-    void Engine::CreateModule(RegMap::const_iterator it, const ModuleFilter &filter)
+    void Engine::CreateModule(const RegMap::const_iterator it, const ModuleFilter &filter)
     {
         // Check if module already exists
         if (modules.contains(it->first))

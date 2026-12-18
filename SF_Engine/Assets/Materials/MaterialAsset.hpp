@@ -10,11 +10,16 @@
 #include <Rendering/Visuals/Material/Material.hpp>
 #include <filesystem>
 #include <memory>
-#include <span>
 #include <string>
 
 namespace SF::Engine
 {
+    enum class PbrDisplacementMode
+    {
+        Vertex,
+        Pixel,
+        Tesselation
+    };
     /**
      * @brief A material as its own asset (Unity's Material / Unreal's Material Instance).
      *
@@ -37,10 +42,17 @@ namespace SF::Engine
         float aoFactor        = 1.0f;
         float emissiveFactor  = 0.0f;
 
-        AssetRef<ImageAsset<Image2d>> albedo;
-        AssetRef<ImageAsset<Image2d>> normal;
-        AssetRef<ImageAsset<Image2d>> pbr; // r = rough, g = metal, b = ao
-        AssetRef<ImageAsset<Image2d>> emissive;
+        AssetRef<Bitmap> albedo;
+        AssetRef<Bitmap> normal;
+        AssetRef<Bitmap> pbr; // r = rough, g = metal, b = ao
+        AssetRef<Bitmap> emissive;
+
+        // TODO:
+        float displacementFactor             = 0.00f;
+        float tessellationFactor             = 16.0f;
+        float tessMinDistance                = 5.0f;
+        float tessMaxDistance                = 50.0f;
+        PbrDisplacementMode displacementMode = PbrDisplacementMode::Tesselation;
 
         // Call after changing any field so the runtime material is rebuilt on its next use.
         void MarkDirty() { dirty_ = true; }
@@ -50,11 +62,11 @@ namespace SF::Engine
         [[nodiscard]] const MeshMaterial *GetRuntime();
 
         // Copies this material into `dst` (e.g. to turn it into an entity's per-instance override).
-        void ApplyTo(MeshMaterial &dst);
+        void ApplyTo(MeshMaterial &dst) const;
 
         bool EnsureLoaded() override { return GetRuntime() != nullptr; }
         void Save() override;
-        bool Load(std::span<const uint8_t> /*payload*/) override { return LoadSourceData(); }
+        bool Load(const InputDataVariant & /*payload*/) override { return LoadSourceData(); }
         bool LoadSourceData() override;
 
         // Creates "<baseName>.material" (made unique) in `folder`, writes it and its .meta and adds it to the
@@ -67,5 +79,82 @@ namespace SF::Engine
 
         std::unique_ptr<MeshMaterial> runtime_;
         bool dirty_ = true;
+
+    public:
+        void Serialize(XMLNode &node) const override
+        {
+            // Only serialize if the texture exists
+            if (albedo.Get())
+            {
+                XMLNode n = node.AddChild("albedo");
+                albedo.Get()->Serialize(n);
+            }
+            if (normal.Get())
+            {
+                XMLNode n = node.AddChild("normal");
+                normal.Get()->Serialize(n);
+            }
+            if (pbr.Get())
+            {
+                XMLNode n = node.AddChild("pbr");
+                pbr.Get()->Serialize(n);
+            }
+            if (emissive.Get())
+            {
+                XMLNode n = node.AddChild("emissive");
+                emissive.Get()->Serialize(n);
+            }
+
+            node.SetAttribute("roughnessFactor", roughnessFactor);
+            node.SetAttribute("metallicFactor", metallicFactor);
+            node.SetAttribute("aoFactor", aoFactor);
+            node.SetAttribute("emissiveFactor", emissiveFactor);
+
+            XMLNode colorNode = node.AddChild("baseColor");
+            colorNode.SetAttribute("r", baseColor.r);
+            colorNode.SetAttribute("g", baseColor.g);
+            colorNode.SetAttribute("b", baseColor.b);
+            colorNode.SetAttribute("a", baseColor.a);
+        }
+
+        void Deserialize(const XMLNode &node) override
+        {
+            // Only deserialize if the child node exists
+            if (XMLNode n = node.GetChild("albedo"); n.IsValid())
+            {
+                // Extent is set by Bitmap::Deserialize()
+                albedo = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
+                albedo.Get()->Deserialize(n);
+            }
+            if (XMLNode n = node.GetChild("normal"); n.IsValid())
+            {
+                normal = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
+                normal.Get()->Deserialize(n);
+            }
+            if (XMLNode n = node.GetChild("pbr"); n.IsValid())
+            {
+                pbr = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
+                pbr.Get()->Deserialize(n);
+            }
+            if (XMLNode n = node.GetChild("emissive"); n.IsValid())
+            {
+                emissive = std::make_shared<Bitmap>(Ui32Vec3{0, 0, 0});
+                emissive.Get()->Deserialize(n);
+            }
+
+            node.GetAttribute("roughnessFactor", roughnessFactor);
+            node.GetAttribute("metallicFactor", metallicFactor);
+            node.GetAttribute("aoFactor", aoFactor);
+            node.GetAttribute("emissiveFactor", emissiveFactor);
+
+            XMLNode colorNode = node.GetChild("baseColor");
+            if (colorNode.IsValid())
+            {
+                colorNode.GetAttribute("r", baseColor.r);
+                colorNode.GetAttribute("g", baseColor.g);
+                colorNode.GetAttribute("b", baseColor.b);
+                colorNode.GetAttribute("a", baseColor.a);
+            }
+        }
     };
 } // namespace SF::Engine

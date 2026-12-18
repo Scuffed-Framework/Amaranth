@@ -1,10 +1,6 @@
 #pragma once
 
-#ifndef VK_NO_PROTOTYPES
-    #define VK_NO_PROTOTYPES
-#endif
-
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <optional>
 #include <string>
 #include <vector>
@@ -119,24 +115,24 @@ namespace SF::Engine::Shaders
         std::string lastError_;
     };
 
-    inline VkShaderStageFlagBits toVkStage(ShaderStage stage)
+    inline RHI::ShaderStage toRhiStage(ShaderStage stage)
     {
         switch (stage)
         {
             case ShaderStage::Vertex:
-                return VK_SHADER_STAGE_VERTEX_BIT;
+                return RHI::ShaderStage::Vertex;
             case ShaderStage::Fragment:
-                return VK_SHADER_STAGE_FRAGMENT_BIT;
+                return RHI::ShaderStage::Fragment;
             case ShaderStage::Compute:
-                return VK_SHADER_STAGE_COMPUTE_BIT;
+                return RHI::ShaderStage::Compute;
             case ShaderStage::Geometry:
-                return VK_SHADER_STAGE_GEOMETRY_BIT;
+                return RHI::ShaderStage::Geometry;
             case ShaderStage::TessellationControl:
-                return VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
+                return RHI::ShaderStage::TessControl;
             case ShaderStage::TessellationEvaluation:
-                return VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
+                return RHI::ShaderStage::TessEval;
         }
-        return VK_SHADER_STAGE_ALL;
+        return RHI::ShaderStage::None;
     }
 
     inline const char *stageToString(ShaderStage stage)

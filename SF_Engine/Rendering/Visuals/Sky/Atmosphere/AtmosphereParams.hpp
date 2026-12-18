@@ -1,14 +1,14 @@
 #pragma once
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 
 namespace SF::Engine
 {
     //  Tunable atmosphere parameters
     struct AtmosphereParams
     {
-        float bottomRadius = 6'371'000.0f;     // Planet ground radius (m)
-        float topRadius = 6'471'000.0f;        // Atmosphere top radius (m)
-        float sunIntensity = 20.0f;            // idk
+        float bottomRadius     = 6'371'000.0f; // Planet ground radius (m)
+        float topRadius        = 6'471'000.0f; // Atmosphere top radius (m)
+        float sunIntensity     = 20.0f;        // idk
         float renderUnitRadius = 6'371'000.0f; // Engine units that equal bottomRadius metres.
                                                // Default: 1 engine unit = 1 meter.
     };
@@ -37,4 +37,4 @@ namespace SF::Engine
         AtmosphereFrameUBO ubo;
     };
 
-}
+} // namespace SF::Engine

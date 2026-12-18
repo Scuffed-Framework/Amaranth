@@ -1,6 +1,6 @@
 #pragma once
 #include <Math/Crc32.hpp>
-#include <Math/Vector.hpp>
+#include <Math/Math.hpp>
 #include <Physics/Ray.hpp>
 
 namespace SF::Engine

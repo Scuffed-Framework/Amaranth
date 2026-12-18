@@ -12,7 +12,7 @@ namespace SF::Engine
 {
     namespace
     {
-        using ImageRef = AssetRef<ImageAsset<Image2d>>;
+        using ImageRef = AssetRef<Bitmap>;
 
         void WriteRef(XMLNode &root, const char *nodeName, const ImageRef &ref)
         {
@@ -41,12 +41,13 @@ namespace SF::Engine
             }
         }
 
-        std::shared_ptr<Image2d> ResolveTexture(const ImageRef &ref)
+        std::shared_ptr<Bitmap> ResolveTexture(const ImageRef &ref)
         {
             const auto image = ref.Get();
             if (!image || !image->EnsureLoaded())
                 return nullptr;
-            return image->texture;
+
+            return std::static_pointer_cast<Bitmap>(image);
         }
     } // namespace
 
@@ -62,7 +63,7 @@ namespace SF::Engine
         return runtime_.get();
     }
 
-    void MaterialAsset::ApplyTo(MeshMaterial &dst)
+    void MaterialAsset::ApplyTo(MeshMaterial &dst) const
     {
         dst.baseColor       = baseColor;
         dst.roughnessFactor = roughnessFactor;

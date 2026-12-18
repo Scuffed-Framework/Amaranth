@@ -1,63 +1,41 @@
 #pragma once
-#ifndef VK_NO_PROTOTYPES
-    #define VK_NO_PROTOTYPES
-#endif
-#define IMGUI_IMPL_VULKAN_NO_PROTOTYPES
-#include <volk.h>
 
-#include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/RHI/Commands/CommandBuffer.hpp>
+#include <Rendering/FrameGraph/FrameGraphPass.hpp>
 
+#include <Gui/ImGui/ImGuiImplRhi.hpp>
 #include <Gui/ImGui/ocornut/imgui.h>
 #include <Gui/ImGui/ocornut/imgui_impl_sdl3.h>
-#include <Gui/ImGui/ocornut/imgui_impl_vulkan.h>
 
 #include <functional>
 
 namespace SF::Engine
 {
     /**
-     * @brief SFERenderpass that integrates Dear ImGui into the SF render pipeline.
+     * @brief Dear ImGui as a frame graph pass: draws the UI over the backbuffer.
      *
-     * Setup:
-     * Add this SFERenderpass LAST within a subpass so it composites on top:
+     * Declare it AFTER whatever writes the backbuffer (the composite): the graph orders backbuffer writers by
+     * declaration order. It loads the backbuffer, so it composites on top.
      *
-     *     AddSFERenderpass<ImGuiSFERenderpass>(Pipeline::Stage{0, 0});
+     *     renderer.AddPass<ImGuiSFERenderpass>("ImGui");
+     *     renderer.GetPass<ImGuiSFERenderpass>()->SetDrawCallback([] { ImGui::ShowDemoWindow(); });
      *
-     * Inject per-frame UI via a callback or by subclassing and overriding BuildUI():
-     *
-     *     GetSFERenderpass<ImGuiSFERenderpass>()->SetDrawCallback([](){
-     *         ImGui::ShowDemoWindow();
-     *     });
+     * The renderer is ImGui_ImplRhi (Gui/ImGui/ImGuiImplRhi.*), which only talks to the RHI, so it works on every RHI
+     * backend. It also installs RHI::ImGuiBridge so engine images can get ImGui texture ids without the RHI
+     * depending on ImGui.
      */
-    class ImGuiSFERenderpass : public EngineRenderpass
+    class ImGuiSFERenderpass : public RenderPass
     {
-    public:
-        static void SetTargetStage(Pipeline::Stage stage) { s_targetStage = stage; }
-
-    private:
-        inline static Pipeline::Stage s_targetStage{0, 0}; // default preserves old behavior
-
-        inline static bool s_registered = []()
-        {
-            EngineRenderpassInitRegistry::Get().Register(
-                    [](EngineRenderpassManager &mgr)
-                    {
-                        mgr.Add<ImGuiSFERenderpass>(s_targetStage, std::make_unique<ImGuiSFERenderpass>(s_targetStage));
-                    });
-            return true;
-        }();
-
     public:
         using DrawCallback = std::function<void()>;
 
-        explicit ImGuiSFERenderpass(const Pipeline::Stage &stage);
+        ImGuiSFERenderpass() = default;
         ~ImGuiSFERenderpass() override;
 
         ImGuiSFERenderpass(const ImGuiSFERenderpass &)            = delete;
         ImGuiSFERenderpass &operator=(const ImGuiSFERenderpass &) = delete;
 
-        void Render(const CommandBuffer &commandBuffer) override;
+        void Declare(PassBuilder &b) override;
+        void Execute(PassContext &ctx) override;
 
         void SetDrawCallback(DrawCallback cb) { drawCallback_ = std::move(cb); }
 
@@ -68,12 +46,10 @@ namespace SF::Engine
     private:
         inline static bool s_backendInitialized = false;
 
-        void Init();
+        void Init(const RenderTargetFormats &targets);
         void Shutdown();
-        void CreateDescriptorPool();
 
-        VkDescriptorPool imguiPool_ = VK_NULL_HANDLE;
-        bool initialized_           = false;
+        bool initialized_ = false;
         DrawCallback drawCallback_;
     };
 } // namespace SF::Engine

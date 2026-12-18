@@ -11,11 +11,24 @@
 
 namespace SF::Engine
 {
-
     struct Event
     {
         virtual ~Event() = default;
-        bool handled     = false;
+        Event()          = default;
+
+        virtual void Invoke();
+        bool handled                                       = false;
+        auto operator<=>(const Event &delayed_event) const = default;
+    };
+
+    struct EventCompare
+    {
+        bool operator()(const std::unique_ptr<Event> &a, const std::unique_ptr<Event> &b) const
+        {
+            // Note: priority_queue is a max-heap by default, so use '>' for earliest-first
+            return *a > *b;
+        }
+        bool operator()(const Event &a, const Event &b) const { return a > b; }
     };
 
     class EventHandle
@@ -39,7 +52,7 @@ namespace SF::Engine
         struct ListenerBase
         {
             virtual ~ListenerBase() = default;
-            size_t id;
+            size_t id{};
             virtual void Invoke(Event &) = 0;
         };
 

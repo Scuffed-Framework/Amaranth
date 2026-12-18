@@ -1,7 +1,7 @@
 #pragma once
 #include <Core/StlExtensions.hpp>
 #include <LowLevel/Reflection/RTTISingle.hpp>
-#include <Math/Matrix.hpp>
+#include <Math/Math.hpp>
 
 namespace SF::Engine
 {

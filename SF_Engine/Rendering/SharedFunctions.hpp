@@ -1,5 +1,5 @@
 #pragma once
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <Math/Time.hpp>
 #include <string>
 
@@ -7,11 +7,10 @@
 
 namespace SF::Engine
 {
-    // too many :(
     class ImageDepth;
     class Image2d;
     struct CameraUBO;
-    class DescriptorSet;
+    class BindGroup;
 
     Vec3 GetMainDirectionalLightDirection();
     float GetMainDirectionalLightIntensity();
@@ -32,10 +31,7 @@ namespace SF::Engine
     int64_t GetDeltaTimeMicroS();
     int64_t GetDeltaTimeNanoS();
 
-    const Image2d *GetSceneHDR();
-    const ImageDepth *GetSceneDepth(const std::string &attachmentName = "gbuf_depth");
-
-    const Image2d *GetGBufferAlbedo();
-
-    void BindSharedCameraData(int bind, int count, DescriptorSet *set, const Pipeline *pipeline);
+    /// Writes the shared camera UBO into `count` consecutive array elements of `bind` in `set`. Skipped if
+    /// `pipeline` is given and doesn't declare the binding.
+    void BindSharedCameraData(int bind, int count, BindGroup *set, const Pipeline *pipeline = nullptr);
 } // namespace SF::Engine

@@ -179,9 +179,15 @@ namespace SF::Engine
 
 // Helper macro to enable Bitmask operations on an enum class
 #define ENABLE_BITMASK_OPERATORS(Enum)                                                                                 \
-    namespace SF::Engine                                                                                               \
+    inline constexpr ::SF::Engine::Bitmask<Enum> operator|(Enum lhs, Enum rhs) noexcept                                \
     {                                                                                                                  \
-        inline constexpr Bitmask<Enum> operator|(Enum lhs, Enum rhs) noexcept { return Bitmask<Enum>(lhs) |= rhs; }    \
-        inline constexpr Bitmask<Enum> operator&(Enum lhs, Enum rhs) noexcept { return Bitmask<Enum>(lhs) &= rhs; }    \
-        inline constexpr Bitmask<Enum> operator^(Enum lhs, Enum rhs) noexcept { return Bitmask<Enum>(lhs) ^= rhs; }    \
+        return ::SF::Engine::Bitmask<Enum>(lhs) |= rhs;                                                                \
+    }                                                                                                                  \
+    inline constexpr ::SF::Engine::Bitmask<Enum> operator&(Enum lhs, Enum rhs) noexcept                                \
+    {                                                                                                                  \
+        return ::SF::Engine::Bitmask<Enum>(lhs) &= rhs;                                                                \
+    }                                                                                                                  \
+    inline constexpr ::SF::Engine::Bitmask<Enum> operator^(Enum lhs, Enum rhs) noexcept                                \
+    {                                                                                                                  \
+        return ::SF::Engine::Bitmask<Enum>(lhs) ^= rhs;                                                                \
     }

@@ -3,7 +3,7 @@
 #include <Assets/AssetRef.hpp>
 #include <Core/StlExtensions.hpp>
 #include <LowLevel/Reflection/ReflectedTypes.hpp>
-#include <Math/Vector.hpp>
+#include <Math/Math.hpp>
 #include <algorithm>
 #include <string>
 #include <type_traits>

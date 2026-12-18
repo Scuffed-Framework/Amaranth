@@ -1,0 +1,7 @@
+sources:
+  "2.6.0a":
+    url: "https://github.com/AcademySoftwareFoundation/OpenColorIO/releases/download/v2.6.0/OpenColorIO-2.6.0.tar.gz"
+    sha256: "9271f4cb7751b465daf0e178323aef3f3fdf7595908ee4bb6442cceb73a24296"
+patches:
+  "2.6.0a":
+    - patch_file: "patches/2.6.0-0001-fix-cmake-source-dir-and-targets.patch"

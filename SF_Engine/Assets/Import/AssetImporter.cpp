@@ -2,7 +2,7 @@
 
 #include <Assets/Audio/AudioAsset.hpp>
 #include <Assets/Bitmaps/Bitmap.hpp>
-#include <Assets/Models/MeshAsset.hpp>
+#include <Assets/Models/Model.hpp>
 #include <Engine/Log/Log.hpp>
 #include <Engine/Project/Project.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
@@ -78,6 +78,7 @@ namespace SF::Engine
         }
     } // namespace
 
+    // TODO: ASSET CLASSES
     ImportKind AssetImporter::Classify(const std::filesystem::path &file)
     {
         const std::string ext = Lower(file.extension().string());
@@ -88,8 +89,8 @@ namespace SF::Engine
             return ImportKind::Audio;
 
         // "Can the engine decode it" = "is a Bitmap loader registered for it".
-        if (Bitmap::Registry().contains(Bitmap::NormalizeExtension(ext)))
-            return ImportKind::Image;
+        //if (Bitmap::Registry().contains(File::NormalizeExtension(ext)))
+         //   return ImportKind::Image;
 
         if (importer->IsExtensionSupported(ext))
             return ImportKind::Model;
@@ -181,13 +182,13 @@ namespace SF::Engine
         switch (kind)
         {
             case ImportKind::Model:
-                asset = std::make_shared<MeshAsset>();
+                asset = std::make_shared<Model>();
                 break;
             case ImportKind::Audio:
                 asset = std::make_shared<AudioAsset>();
                 break;
             case ImportKind::Image:
-                asset = std::make_shared<ImageAsset<Image2d>>();
+                asset = std::make_shared<Bitmap>();
                 break;
             default:
                 break;

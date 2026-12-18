@@ -29,9 +29,9 @@ namespace SF::Engine
         }
     } // namespace
 
-    Cursor::Cursor(const std::filesystem::path &filename, const CursorHotspot hotspot)
+    Cursor::Cursor(File &file, const CursorHotspot hotspot)
     {
-        const Bitmap bitmap(filename);
+        const Bitmap bitmap(file);
         const int width  = static_cast<int>(bitmap.GetSize().x);
         const int height = static_cast<int>(bitmap.GetSize().y);
 
@@ -60,13 +60,13 @@ namespace SF::Engine
                 SDL_CreateSurfaceFrom(width, height, SDL_PIXELFORMAT_RGBA32, bitmap.GetData().get(), width * 4);
         if (!surface)
         {
-            Log::Error("Cursor: failed to wrap '", filename.string(), "': ", SDL_GetError());
+            Log::Error("Cursor: failed to wrap '", file.GetName(), "': ", SDL_GetError());
             return;
         }
 
         cursor = SDL_CreateColorCursor(surface, hotX, hotY);
         if (!cursor)
-            Log::Error("Cursor: failed to create cursor from '", filename.string(), "': ", SDL_GetError());
+            Log::Error("Cursor: failed to create cursor from '", file.GetName(), "': ", SDL_GetError());
 
         SDL_DestroySurface(surface);
     }

@@ -10,9 +10,10 @@ namespace SF::Engine
                 sm->RemoveScript(*this);
     }
 
-    bool ScriptAsset::Load(const std::span<const uint8_t> data)
+    bool ScriptAsset::Load(const InputDataVariant &data)
     {
-        Source.assign(reinterpret_cast<const char *>(data.data()), data.size());
+        const auto script = std::get_if<std::span<const uint8_t>>(&data);
+        Source.assign(reinterpret_cast<const char *>(script->data()), script->size());
         ScriptEngine::Get()->GetOrCreateModule(ModuleName).AddScript(*this);
         return true;
     }

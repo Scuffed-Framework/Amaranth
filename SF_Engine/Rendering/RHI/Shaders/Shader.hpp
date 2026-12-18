@@ -1,21 +1,19 @@
 #pragma once
 
-#ifndef VK_NO_PROTOTYPES
-    #define VK_NO_PROTOTYPES
-#endif
-
-#include <Math/BasicMath.hpp>
+#include <array>
 #include <filesystem>
 #include <map>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
-#include <spirv_reflect.h>
-
-#include <volk.h>
+#include <Math/Math.hpp>
+#include <Rendering/RHI/Device.hpp>
+#include <Rendering/RHI/ShaderReflection.hpp>
 
 #ifdef None
     #undef None
@@ -25,51 +23,47 @@ namespace SF::Engine
 {
     struct UniformInfo
     {
-        uint32_t binding;
-        uint32_t offset;
-        uint32_t size;
-        VkDescriptorType type;
-        VkShaderStageFlags stageFlags;
-        bool readOnly  = false;
-        bool writeOnly = false;
+        uint32_t binding         = 0;
+        uint32_t offset          = 0;
+        uint32_t size            = 0;
+        RHI::DescriptorType type = RHI::DescriptorType::UniformBuffer;
+        RHI::ShaderStage stages  = RHI::ShaderStage::None;
+        bool readOnly            = false; // not provided by RHI reflection yet
+        bool writeOnly           = false; // not provided by RHI reflection yet
 
-        bool operator==(const UniformInfo &other) const
-        {
-            return binding == other.binding && offset == other.offset && size == other.size && type == other.type &&
-                   stageFlags == other.stageFlags && readOnly == other.readOnly && writeOnly == other.writeOnly;
-        }
-        auto operator<=>(const UniformInfo &) const = default;
-    };
-    struct PushConstantRange
-    {
-        uint32_t offset;
-        uint32_t size;
-        VkShaderStageFlags stageFlags;
+        bool operator==(const UniformInfo &other) const = default;
     };
 
+    /**
+     * @brief A set of RHI shader modules (one per stage) plus their merged reflection.
+     *
+     * Graphics shaders hold any of Vertex/TessControl/TessEval/Geometry/Fragment; compute shaders hold one Compute
+     * module. Everything the old Vulkan-typed Shader exposed (uniform blocks, uniforms, attributes, descriptor
+     * lookups) is answered from backend-neutral RHI reflection. The RHI handles are destroyed through the device's
+     * deferred-destruction queue.
+     */
     class Shader
     {
     public:
-        /**
-         * @brief Represents a vertex input binding and attributes
-         */
+        /// A vertex buffer binding plus its attributes. Locations are local to the input; the pipeline shifts
+        /// the locations of later inputs past the earlier ones.
         class VertexInput
         {
         public:
-            VertexInput(std::vector<VkVertexInputBindingDescription> bindings     = {},
-                        std::vector<VkVertexInputAttributeDescription> attributes = {}) :
+            VertexInput(std::vector<RHI::VertexBinding> bindings     = {},
+                        std::vector<RHI::VertexAttribute> attributes = {}) :
                 bindingDescriptions(std::move(bindings)), attributeDescriptions(std::move(attributes))
             {
             }
 
             virtual ~VertexInput() = default;
 
-            [[nodiscard]] const std::vector<VkVertexInputBindingDescription> &GetBindingDescriptions() const
+            [[nodiscard]] const std::vector<RHI::VertexBinding> &GetBindingDescriptions() const
             {
                 return bindingDescriptions;
             }
 
-            [[nodiscard]] const std::vector<VkVertexInputAttributeDescription> &GetAttributeDescriptions() const
+            [[nodiscard]] const std::vector<RHI::VertexAttribute> &GetAttributeDescriptions() const
             {
                 return attributeDescriptions;
             }
@@ -82,13 +76,11 @@ namespace SF::Engine
             }
 
         protected:
-            std::vector<VkVertexInputBindingDescription> bindingDescriptions;
-            std::vector<VkVertexInputAttributeDescription> attributeDescriptions;
+            std::vector<RHI::VertexBinding> bindingDescriptions;
+            std::vector<RHI::VertexAttribute> attributeDescriptions;
         };
 
-        /**
-         * @brief Represents a preprocessor define for shaders
-         */
+        /// A preprocessor define for shaders.
         struct Define
         {
             std::string name;
@@ -97,13 +89,10 @@ namespace SF::Engine
             Define(std::string n = "", std::string v = "") : name(std::move(n)), value(std::move(v)) {}
 
             bool operator<(const Define &other) const { return name < other.name; }
-
             bool operator==(const Define &other) const { return name == other.name && value == other.value; }
         };
 
-        /**
-         * @brief Represents a uniform block (UBO/SSBO/Push Constants)
-         */
+        /// A uniform / storage / push-constant block and the layout of its members.
         class UniformBlock
         {
         public:
@@ -115,15 +104,16 @@ namespace SF::Engine
                 Push
             };
 
-            explicit UniformBlock(int32_t binding = -1, int32_t size = -1, VkShaderStageFlags stageFlags = 0,
-                                  Type type = Type::Uniform) :
-                binding(binding), size(size), stageFlags(stageFlags), type(type)
+            explicit UniformBlock(int32_t binding = -1, int32_t size = -1,
+                                  RHI::ShaderStage stages = RHI::ShaderStage::None, Type type = Type::Uniform) :
+                binding(binding), size(size), stages(stages), type(type)
             {
             }
 
             [[nodiscard]] int32_t GetBinding() const { return binding; }
             [[nodiscard]] int32_t GetSize() const { return size; }
-            [[nodiscard]] VkShaderStageFlags GetStageFlags() const { return stageFlags; }
+            [[nodiscard]] RHI::ShaderStage GetStages() const { return stages; }
+            [[nodiscard]] RHI::ShaderStage GetStageFlags() const { return stages; } // old name
             [[nodiscard]] Type GetType() const { return type; }
             [[nodiscard]] const std::map<std::string, UniformInfo> &GetUniforms() const { return uniforms; }
 
@@ -137,29 +127,26 @@ namespace SF::Engine
 
             bool operator==(const UniformBlock &rhs) const
             {
-                return binding == rhs.binding && size == rhs.size && stageFlags == rhs.stageFlags && type == rhs.type &&
+                return binding == rhs.binding && size == rhs.size && stages == rhs.stages && type == rhs.type &&
                        uniforms == rhs.uniforms;
             }
-
             bool operator!=(const UniformBlock &rhs) const { return !operator==(rhs); }
 
         private:
             friend class Shader;
             int32_t binding;
             int32_t size;
-            VkShaderStageFlags stageFlags;
+            RHI::ShaderStage stages;
             Type type;
             std::map<std::string, UniformInfo> uniforms;
         };
 
-        /**
-         * @brief Represents a vertex attribute
-         */
+        /// A vertex shader input.
         class Attribute
         {
         public:
             explicit Attribute(int32_t set = -1, int32_t location = -1, int32_t size = -1,
-                               VkFormat format = VK_FORMAT_UNDEFINED) :
+                               RHI::VertexFormat format = RHI::VertexFormat::Float4) :
                 set(set), location(location), size(size), format(format)
             {
             }
@@ -167,139 +154,127 @@ namespace SF::Engine
             [[nodiscard]] int32_t GetSet() const { return set; }
             [[nodiscard]] int32_t GetLocation() const { return location; }
             [[nodiscard]] int32_t GetSize() const { return size; }
-            [[nodiscard]] VkFormat GetFormat() const { return format; }
+            [[nodiscard]] RHI::VertexFormat GetFormat() const { return format; }
 
-            bool operator==(const Attribute &rhs) const
-            {
-                return set == rhs.set && location == rhs.location && size == rhs.size && format == rhs.format;
-            }
+            bool operator==(const Attribute &rhs) const = default;
 
         private:
             int32_t set;
             int32_t location;
             int32_t size;
-            VkFormat format;
+            RHI::VertexFormat format;
         };
 
-        /**
-         * @brief One compiled stage of a graphics pipeline.
-         */
-        struct StageSpirv
+        /// One compiled stage.
+        struct StageBinary
         {
-            VkShaderStageFlagBits stage;
+            RHI::ShaderStage stage = RHI::ShaderStage::None;
             std::vector<uint32_t> spirv;
         };
 
-        // Factory methods
+        // ---- factories (all return nullptr and log on failure)
 
-        /**
-         * Generic graphics factory: builds a Shader from whichever stages are supplied
-         * (vertex, tess control, tess eval, geometry, fragment). Stages are stored in
-         * pipeline order regardless of input order. Returns nullptr if a stage appears
-         * twice, a SPIR-V blob is empty, or a shader module could not be created.
-         * This is the extension point for mesh/task stages later.
-         */
-        static std::shared_ptr<Shader> CreateFromStages(VkDevice device, const std::vector<StageSpirv> &stages);
+        /// Builds a graphics Shader from any of Vertex/TessControl/TessEval/Geometry/Fragment. Stages are stored in
+        /// pipeline order regardless of input order. Fails on a duplicate stage, an empty blob, or an unsupported
+        /// stage.
+        static std::shared_ptr<Shader> CreateFromStages(std::span<const StageBinary> stages,
+                                                        const char *debugName = nullptr);
 
         /// Convenience wrapper over CreateFromStages (empty tess/geometry blobs are skipped).
-        static std::shared_ptr<Shader> CreateFromSPIRV(VkDevice device, const std::vector<uint32_t> &vertSpirv,
+        static std::shared_ptr<Shader> CreateFromSPIRV(const std::vector<uint32_t> &vertSpirv,
                                                        const std::vector<uint32_t> &fragSpirv,
                                                        const std::vector<uint32_t> &tessCtrlSpirv = {},
                                                        const std::vector<uint32_t> &tessEvalSpirv = {},
-                                                       const std::vector<uint32_t> &geomSpirv     = {});
+                                                       const std::vector<uint32_t> &geomSpirv     = {},
+                                                       const char *debugName                      = nullptr);
 
-        static std::shared_ptr<Shader> CreateComputeFromSPIRV(VkDevice device,
-                                                              const std::vector<uint32_t> &computeSpirv);
+        static std::shared_ptr<Shader> CreateComputeFromSPIRV(const std::vector<uint32_t> &computeSpirv,
+                                                              const char *debugName = nullptr);
 
-        static std::shared_ptr<Shader> CreateFromFile(VkDevice device, const std::filesystem::path &vertPath,
+        static std::shared_ptr<Shader> CreateFromFile(const std::filesystem::path &vertPath,
                                                       const std::filesystem::path &fragPath);
 
         ~Shader();
+        Shader(const Shader &)            = delete;
+        Shader &operator=(const Shader &) = delete;
 
-        // Pipeline creation helpers
-        std::vector<VkPipelineShaderStageCreateInfo> GetPipelineStages() const;
-        VkDescriptorSetLayout CreateDescriptorSetLayout() const;
-        std::vector<VkPushConstantRange> GetPushConstantRanges() const;
+        // ---- RHI access
+        /// Module handles in pipeline order (what GraphicsPipelineDesc / bind layout merging take).
+        [[nodiscard]] std::span<const RHI::RhiShader> GetHandles() const { return handles_; }
+        [[nodiscard]] RHI::RhiShader GetHandle(RHI::ShaderStage stage) const;
+        [[nodiscard]] bool HasStage(RHI::ShaderStage stage) const;
+        [[nodiscard]] bool IsCompute() const { return HasStage(RHI::ShaderStage::Compute); }
 
-        // Reflection data accessors
-        const std::unordered_map<std::string, UniformInfo> &GetUniforms() const { return uniforms; }
-        const std::map<std::string, UniformBlock> &GetUniformBlocks() const { return uniformBlocks; }
-        const std::map<std::string, Attribute> &GetAttributes() const { return attributes; }
-        const std::vector<PushConstantRange> &GetPushConstants() const { return pushConstants; }
-        const std::vector<VkDescriptorSetLayoutBinding> &GetDescriptorBindings() const { return descriptorBindings; }
-        const std::vector<VkDescriptorPoolSize> &GetDescriptorPools() const { return descriptorPools; }
-        const std::vector<VkVertexInputAttributeDescription> &GetAttributeDescriptions() const
-        {
-            return attributeDescriptions;
-        }
+        /// Merged push-constant range across all stages (size == 0: none).
+        [[nodiscard]] const RHI::PushConstantRange &GetPushConstantRange() const { return pushRange_; }
+        /// Compute local size from reflection ({0,0,0} when unavailable / not compute).
+        [[nodiscard]] const std::array<uint32_t, 3> &GetLocalSize() const { return localSize_; }
 
-        // Query methods
-        std::optional<uint32_t> GetDescriptorLocation(const std::string &name) const;
-        std::optional<uint32_t> GetDescriptorSize(const std::string &name) const;
-        std::optional<UniformInfo> GetUniform(const std::string &name) const;
-        std::optional<UniformBlock> GetUniformBlock(const std::string &name) const;
-        std::optional<Attribute> GetAttribute(const std::string &name) const;
-        std::optional<VkDescriptorType> GetDescriptorType(uint32_t location) const;
+        // ---- reflection accessors
+        [[nodiscard]] const std::unordered_map<std::string, UniformInfo> &GetUniforms() const { return uniforms_; }
+        [[nodiscard]] const std::map<std::string, UniformBlock> &GetUniformBlocks() const { return uniformBlocks_; }
+        [[nodiscard]] const std::map<std::string, Attribute> &GetAttributes() const { return attributes_; }
 
-        bool HasStage(VkShaderStageFlagBits stage) const;
-        uint32_t GetLastDescriptorBinding() const { return lastDescriptorBinding; }
+        [[nodiscard]] std::optional<uint32_t> GetDescriptorLocation(const std::string &name) const;
+        [[nodiscard]] std::optional<uint32_t> GetDescriptorSize(const std::string &name) const;
+        [[nodiscard]] std::optional<UniformInfo> GetUniform(const std::string &name) const;
+        [[nodiscard]] std::optional<UniformBlock> GetUniformBlock(const std::string &name) const;
+        [[nodiscard]] std::optional<Attribute> GetAttribute(const std::string &name) const;
+        [[nodiscard]] std::optional<RHI::DescriptorType> GetDescriptorType(uint32_t binding) const;
+        /// True if any stage declares (set, binding).
+        [[nodiscard]] bool HasBinding(uint32_t set, uint32_t binding) const;
+        [[nodiscard]] uint32_t GetLastDescriptorBinding() const { return lastDescriptorBinding_; }
 
-        // Hot reload support
-        void Reload(const std::vector<uint32_t> &newSpirv, VkShaderStageFlagBits stage);
+        /// Hot reload: replaces one stage's module and rebuilds reflection. Pipelines built from this shader must be
+        /// rebuilt by the caller (RHI pipelines are immutable).
+        bool Reload(std::span<const uint32_t> newSpirv, RHI::ShaderStage stage);
 
-        // Utility
-        static VkShaderStageFlagBits GetShaderStageFromExtension(const std::string &filepath);
-        static VkFormat GlTypeToVk(int32_t type);
+        static RHI::ShaderStage GetShaderStageFromExtension(const std::string &filepath);
 
     private:
-        Shader(VkDevice device);
+        explicit Shader(const char *debugName);
 
-        void ReflectFromSPIRV(const std::vector<uint32_t> &spirv, VkShaderStageFlagBits stage);
-        void AddShaderModule(const std::vector<uint32_t> &spirv, VkShaderStageFlagBits stage);
-        void LoadUniformBlock(const SpvReflectBlockVariable &block, VkShaderStageFlagBits stage);
-        void IncrementDescriptorPool(std::map<VkDescriptorType, uint32_t> &poolCounts, VkDescriptorType type);
+        bool AddModule(std::span<const uint32_t> spirv, RHI::ShaderStage stage);
+        void RebuildReflection();
         void Cleanup();
 
-        VkDevice device;
-
-        struct ModuleInfo
+        struct Module
         {
-            VkShaderModule module;
-            VkShaderStageFlagBits stage;
+            RHI::ShaderStage stage = RHI::ShaderStage::None;
+            RHI::RhiShader handle{};
         };
 
-        std::vector<ModuleInfo> moduleInfos;
-        std::unordered_map<std::string, UniformInfo> uniforms;
-        std::map<std::string, UniformBlock> uniformBlocks;
-        std::map<std::string, Attribute> attributes;
-        std::vector<PushConstantRange> pushConstants;
-        std::vector<VkDescriptorSetLayoutBinding> descriptorBindings;
-        std::vector<VkDescriptorPoolSize> descriptorPools;
-        std::vector<VkVertexInputAttributeDescription> attributeDescriptions;
+        std::string debugName_;
+        std::vector<Module> modules_;
+        std::vector<RHI::RhiShader> handles_; // mirrors modules_ (for span access)
 
-        std::map<std::string, uint32_t> descriptorLocations;
-        std::map<std::string, uint32_t> descriptorSizes;
-        std::map<uint32_t, VkDescriptorType> descriptorTypes;
-        uint32_t lastDescriptorBinding = 0;
-
-        mutable std::vector<std::string> notFoundNames;
+        std::unordered_map<std::string, UniformInfo> uniforms_;
+        std::map<std::string, UniformBlock> uniformBlocks_;
+        std::map<std::string, Attribute> attributes_;
+        std::map<std::string, uint32_t> descriptorLocations_;
+        std::map<std::string, uint32_t> descriptorSizes_;
+        std::map<uint32_t, RHI::DescriptorType> descriptorTypes_;
+        std::unordered_set<uint64_t> bindingKeys_; // (set << 32) | binding
+        RHI::PushConstantRange pushRange_{};
+        std::array<uint32_t, 3> localSize_{0, 0, 0};
+        uint32_t lastDescriptorBinding_ = 0;
     };
 
-    // Helper function implementations
-    inline VkShaderStageFlagBits Shader::GetShaderStageFromExtension(const std::string &filepath)
+    inline RHI::ShaderStage Shader::GetShaderStageFromExtension(const std::string &filepath)
     {
+        using S = RHI::ShaderStage;
         if (filepath.ends_with(".vert") || filepath.ends_with(".vs"))
-            return VK_SHADER_STAGE_VERTEX_BIT;
+            return S::Vertex;
         if (filepath.ends_with(".frag") || filepath.ends_with(".fs") || filepath.ends_with(".ps"))
-            return VK_SHADER_STAGE_FRAGMENT_BIT;
+            return S::Fragment;
         if (filepath.ends_with(".comp") || filepath.ends_with(".cs"))
-            return VK_SHADER_STAGE_COMPUTE_BIT;
+            return S::Compute;
         if (filepath.ends_with(".geom") || filepath.ends_with(".gs"))
-            return VK_SHADER_STAGE_GEOMETRY_BIT;
+            return S::Geometry;
         if (filepath.ends_with(".tesc") || filepath.ends_with(".hs"))
-            return VK_SHADER_STAGE_TESSELLATION_CONTROL_BIT;
+            return S::TessControl;
         if (filepath.ends_with(".tese") || filepath.ends_with(".ds"))
-            return VK_SHADER_STAGE_TESSELLATION_EVALUATION_BIT;
-        return VK_SHADER_STAGE_ALL;
+            return S::TessEval;
+        return S::All;
     }
 } // namespace SF::Engine

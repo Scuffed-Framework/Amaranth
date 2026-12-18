@@ -26,7 +26,7 @@ namespace SF::Engine
          * @param checkFullscreen If in fullscreen and true size will be the screens size.
          * @return The size of the window.
          */
-        const UVec2 &GetSize(bool checkFullscreen = true) const
+        const Ui32Vec2 &GetSize(bool checkFullscreen = true) const
         {
             return (fullscreen && checkFullscreen) ? fullscreenSize : size;
         }
@@ -39,7 +39,7 @@ namespace SF::Engine
          * not GetSize().
          * @return The framebuffer size in physical pixels.
          */
-        const UVec2 &GetFramebufferSize() const { return framebufferSize; }
+        const Ui32Vec2 &GetFramebufferSize() const { return framebufferSize; }
 
         /**
          * Sets the window size.
@@ -57,7 +57,7 @@ namespace SF::Engine
          * Gets the windows position in pixels.
          * @return The windows position.
          */
-        const UVec2 &GetPosition() const { return position; }
+        const Ui32Vec2 &GetPosition() const { return position; }
 
         /**
          * Sets the window position to a new position in pixels.
@@ -81,7 +81,7 @@ namespace SF::Engine
          * Sets window icon images.
          * @param filenames The new icon files.
          */
-        void SetIcons(const std::vector<std::filesystem::path> &filenames) const;
+        void SetIcons(const std::vector<File> &filenames) const;
 
         /**
          * Gets weather the window is borderless or not.
@@ -368,6 +368,10 @@ namespace SF::Engine
         /** Looks up the engine Window that owns an SDL window ID (nullptr if none). */
         static Window *FromId(SDL_WindowID id);
 
+        operator SDL_Window *() const { return GetWindow(); }
+
+        void Focus() const { SDL_RaiseWindow(*this); } // easier than window or GetWindow()
+
     private:
         static double SmoothScrollWheel(double value, float delta);
 
@@ -390,11 +394,10 @@ namespace SF::Engine
         friend void CallbackCursorPos(SDL_Window *SDL_Window, double xpos, double ypos);
         friend void CallbackScroll(SDL_Window *SDL_Window, double xoffset, double yoffset);
 
-        UVec2 size;
-        UVec2 fullscreenSize;
-        UVec2 framebufferSize;
-
-        UVec2 position;
+        Ui32Vec2 size;
+        Ui32Vec2 fullscreenSize;
+        Ui32Vec2 framebufferSize;
+        Ui32Vec2 position;
 
         std::string title;
         bool borderless = false;

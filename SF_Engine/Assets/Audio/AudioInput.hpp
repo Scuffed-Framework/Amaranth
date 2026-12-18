@@ -16,25 +16,8 @@
 
 namespace SF::Engine::AudioInput
 {
-    /**
-     * @brief An InputDataVariant resolved into something a decoder can open.
-     *
-     * Either a path on disk (File*) or a non-owning memory view (span). The memory view must stay alive for
-     * the duration of the Load() call; decoders copy everything they need into PCM before returning.
-     */
-    struct Source
-    {
-        bool fromFile = false;
-        std::string path;                // valid when fromFile
-        std::span<const uint8_t> memory; // valid when !fromFile
-        std::string extension;           // file extension, or sniffed from the magic bytes for memory
-
-        [[nodiscard]] bool IsFile() const { return fromFile; }
-        [[nodiscard]] std::string Describe() const { return fromFile ? path : "<memory>"; }
-    };
-
     /** True if the Ogg stream starts with an Opus identification header (vs. Vorbis). */
-    inline bool LooksLikeOggOpus(const Source &src)
+    inline bool LooksLikeOggOpus(const InputDataVariantSource &src)
     {
         char buf[128] = {};
         size_t n;
@@ -63,7 +46,7 @@ namespace SF::Engine::AudioInput
             return ".flac";
         if (starts("OggS"))
         {
-            Source tmp;
+            InputDataVariantSource tmp;
             tmp.memory = d;
             return LooksLikeOggOpus(tmp) ? ".opus" : ".ogg";
         }
@@ -75,13 +58,13 @@ namespace SF::Engine::AudioInput
     }
 
     /** Resolves the variant, logging and returning nullopt if it can't be decoded. */
-    inline std::optional<Source> Resolve(const InputDataVariant &in)
+    inline std::optional<InputDataVariantSource> Resolve(const InputDataVariant &in)
     {
-        Source s;
+        InputDataVariantSource s;
 
         if (const auto *f = std::get_if<File *>(&in))
         {
-            File *file = *f;
+            const File *file = *f;
             if (file == nullptr || !file->Exists())
             {
                 std::cerr << "Cannot load sound buffer: file is null or missing" << std::endl;

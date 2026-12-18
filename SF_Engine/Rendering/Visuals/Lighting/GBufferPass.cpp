@@ -1,172 +1,118 @@
 #include "GBufferPass.hpp"
-#include <Rendering/RenderSystem.hpp>
+
+#include <Assets/Materials/MaterialAsset.hpp>
+#include <Rendering/RHI/Pipelines/RenderPipelineBuilder.hpp>
 #include <Rendering/SharedSamplers.hpp>
+#include <Rendering/Visuals/Material/TextureUtil.hpp>
+
+#include <span>
 #include <tracy/Tracy.hpp>
+
+#include "LitMeshSFERenderpass.hpp" // reuses MeshMaterial and LitPushConstants
+
 namespace SF::Engine
 {
-    //  helpers (same pattern as LitMeshSFERenderpass)
-    static VkWriteDescriptorSet GBufWUbo(VkDescriptorSet d, uint32_t b, const VkDescriptorBufferInfo *i)
+    GBufferPass::GBufferPass(LightManager &lightManager) : lm_(lightManager)
     {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_UNIFORM_BUFFER;
-        w.pBufferInfo     = i;
-        return w;
-    }
-    // GBuffer.shader declares its material inputs as plain Texture2D (bindings
-    // 1-4) plus one separate SamplerState (binding 5); not a combined
-    // image-sampler; so the descriptor writes/layout must be SAMPLED_IMAGE,
-    // not COMBINED_IMAGE_SAMPLER.
-    static VkWriteDescriptorSet GBufWImg(VkDescriptorSet d, uint32_t b, const VkDescriptorImageInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLED_IMAGE;
-        w.pImageInfo      = i;
-        return w;
-    }
-    static VkWriteDescriptorSet GBufWSampler(VkDescriptorSet d, uint32_t b, const VkDescriptorImageInfo *i)
-    {
-        VkWriteDescriptorSet w{};
-        w.sType           = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
-        w.dstSet          = d;
-        w.dstBinding      = b;
-        w.descriptorCount = 1;
-        w.descriptorType  = VK_DESCRIPTOR_TYPE_SAMPLER;
-        w.pImageInfo      = i;
-        return w;
-    }
-    static VkDescriptorImageInfo GBufImgInfo(const Image2d *img)
-    {
-        VkDescriptorImageInfo ii{};
-        ii.sampler     = VK_NULL_HANDLE; // SAMPLED_IMAGE : sampler comes from binding 5, not per-texture
-        ii.imageView   = img->GetView();
-        ii.imageLayout = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        return ii;
+        fallbackWhite_  = Make1x1Image(255, 255, 255, 255); // albedo / pbr / emissive
+        fallbackNormal_ = Make1x1Image(128, 128, 255, 255); // flat tangent-space normal
     }
 
-    //  ctor
-    GBufferPass::GBufferPass(Pipeline::Stage stage, LightManager &lightManager) :
-        EngineRenderpass(stage), lm_(lightManager)
+    void GBufferPass::Declare(PassBuilder &b)
     {
-        pipeline_ = std::make_unique<RhiRenderPipeline>(
-                stage, "Shaders/Lighting/GBuffer.shader", std::vector<Shader::VertexInput>{Vertex::GetVertexInput()},
-                std::vector<Shader::Define>{}, RhiRenderPipeline::Mode::MRT, RhiRenderPipeline::Depth::ReadWrite,
-                VK_PRIMITIVE_TOPOLOGY_TRIANGLE_LIST, VK_POLYGON_MODE_FILL, VK_CULL_MODE_BACK_BIT,
-                VK_FRONT_FACE_COUNTER_CLOCKWISE, false, std::vector<VkDescriptorSetLayout>{},
-                // A G-buffer must overwrite, never blend. This used to fall through to the
-                // RhiRenderPipeline default (PremultipliedAlpha: src*1 + dst*(1-srcA)), so every
-                // attachment whose shader-output alpha wasn't 1 accumulated onto the clear value /
-                // previous overdraw instead of replacing it -- gbuf_pbr's alpha is *emission*, and
-                // gbuf_normal is a 2-channel RG output with no defined alpha at all.
-                RhiRenderPipeline::Blend::Opaque);
+        const auto desc = [](const RHI::ImageFormat format)
+        {
+            GraphImageDesc d;
+            d.format = format;
+            return d;
+        };
 
-        descSet_ = std::make_unique<DescriptorSet>(*pipeline_);
+        RHI::ImageFormat depthFormat = Image::FindSupportedFormat(
+                {RHI::ImageFormat::D32Float, RHI::ImageFormat::D32FloatS8Uint, RHI::ImageFormat::D24UnormS8Uint},
+                RHI::ImageUsageFlags::DepthStencil | RHI::ImageUsageFlags::Sampled);
+        if (depthFormat == RHI::ImageFormat::Undefined)
+            depthFormat = RHI::ImageFormat::D32Float;
 
-        // 1×1 fallback textures
-        UVec2 one{1, 1};
-        fallbackWhite_ = std::make_unique<Image2d>(
-                one, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_FILTER_NEAREST,
-                VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLE_COUNT_1_BIT, false, false);
+        albedo_ = b.CreateColor(b.NewImage("gbuf_albedo", desc(RHI::ImageFormat::RGBA8Unorm)), 0);
+        normal_ = b.CreateColor(b.NewImage("gbuf_normal", desc(RHI::ImageFormat::RG16Snorm)), 1);
+        pbr_    = b.CreateColor(b.NewImage("gbuf_pbr", desc(RHI::ImageFormat::RGBA8Unorm)), 2);
+        depth_  = b.CreateDepth(b.NewImage("gbuf_depth", desc(depthFormat))); // reverse-Z: cleared to 0
 
-        uint8_t whitePixels[4] = {255, 255, 255, 255};
-        fallbackWhite_->SetPixels(whitePixels, 1, 0);
+        // A G-buffer must overwrite, never blend. The default blend (premultiplied alpha) would accumulate every
+        // attachment whose shader-output alpha isn't 1 onto the clear value / previous overdraw: gbuf_pbr's alpha is
+        // emission, and gbuf_normal is a 2-channel RG output with no defined alpha at all.
+        pipeline_ = RenderPipelineBuilder()
+                            .Shader("Shaders/Lighting/GBuffer.shader")
+                            .VertexInput(Vertex::GetVertexInput())
+                            .Depth(RhiRenderPipeline::Depth::ReadWrite)
+                            .CullMode(RHI::CullMode::Back)
+                            .FrontFace(RHI::FrontFace::CounterClockwise)
+                            .Blend(RhiRenderPipeline::Blend::Opaque)
+                            .Create(b.Targets());
 
-        fallbackNormal_ = std::make_unique<Image2d>(
-                one, VK_FORMAT_R8G8B8A8_UNORM, VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL,
-                VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_DST_BIT, VK_FILTER_NEAREST,
-                VK_SAMPLER_ADDRESS_MODE_REPEAT, VK_SAMPLE_COUNT_1_BIT, false, false);
+        // GBuffer.shader declares its material inputs as plain Texture2D (bindings 1-4) plus one separate
+        // SamplerState (binding 5), not combined image-samplers.
+        materialSets_ = std::make_unique<MaterialSetCache>(
+                *pipeline_,
+                [this](const MaterialKey &key, std::vector<RHI::BindGroupEntry> &out)
+                {
+                    out.push_back(lm_.GetFrameUBO().GetBindEntry(0));
+                    for (uint32_t i = 0; i < 4; ++i)
+                        out.push_back(key.textures[i]->GetBindEntry(1 + i, RHI::DescriptorType::SampledImage));
 
-        uint8_t normalPixels[4] = {128, 128, 255, 255};
-        fallbackNormal_->SetPixels(normalPixels, 1, 0);
-        WriteFrameDescriptors();
-        WriteMaterialDescriptors(MeshMaterial{});
+                    RHI::BindGroupEntry sampler;
+                    sampler.binding = 5;
+                    sampler.type    = RHI::DescriptorType::Sampler;
+                    sampler.sampler = SharedSamplers::GetLinearRepeatSampler();
+                    out.push_back(sampler);
+                });
     }
 
-    //  Submit
-    void GBufferPass::Submit(std::shared_ptr<Mesh> mesh, const MeshMaterial &material, const Mat4 &transform)
+    void GBufferPass::Submit(Model &mesh, MaterialAsset &material, const Mat4 &transform)
     {
-        drawList_.push_back({std::move(mesh), material, transform});
+        drawList_.push_back({mesh, material, transform});
     }
 
-    //  WriteFrameDescriptors
-    void GBufferPass::WriteFrameDescriptors()
+    void GBufferPass::Execute(PassContext &ctx)
     {
-        VkDescriptorBufferInfo frameInfo{lm_.GetFrameUBO().GetBuffer(), 0, VK_WHOLE_SIZE};
-
-        VkDescriptorImageInfo samplerInfo{};
-        samplerInfo.sampler = SharedSamplers::GetLinearRepeatSampler();
-
-        DescriptorSet::Update({
-                GBufWUbo(descSet_->GetDescriptorSet(), 0, &frameInfo),
-                GBufWSampler(descSet_->GetDescriptorSet(), 5, &samplerInfo),
-        });
-    }
-
-    //  WriteMaterialDescriptors
-    void GBufferPass::WriteMaterialDescriptors(const MeshMaterial &mat)
-    {
-        Image2d *albedo   = mat.albedo ? mat.albedo.get() : fallbackWhite_.get();
-        Image2d *normal   = mat.normal ? mat.normal.get() : fallbackNormal_.get();
-        Image2d *pbr      = mat.pbr ? mat.pbr.get() : fallbackWhite_.get();
-        Image2d *emissive = mat.emissive ? mat.emissive.get() : fallbackWhite_.get();
-
-        VkDescriptorImageInfo ai = GBufImgInfo(albedo);
-        VkDescriptorImageInfo ni = GBufImgInfo(normal);
-        VkDescriptorImageInfo pi = GBufImgInfo(pbr);
-        VkDescriptorImageInfo ei = GBufImgInfo(emissive);
-
-        DescriptorSet::Update({
-                GBufWImg(descSet_->GetDescriptorSet(), 1, &ai),
-                GBufWImg(descSet_->GetDescriptorSet(), 2, &ni),
-                GBufWImg(descSet_->GetDescriptorSet(), 3, &pi),
-                GBufWImg(descSet_->GetDescriptorSet(), 4, &ei),
-        });
-    }
-
-    //  Render
-    void GBufferPass::Render(const CommandBuffer &commandBuffer)
-    {
-        ZoneScopedN("GBufferPass::Render");
+        ZoneScopedN("GBufferPass::Execute");
         if (drawList_.empty())
             return;
-
         ZoneValue(static_cast<uint64_t>(drawList_.size()));
-        pipeline_->BindPipeline(commandBuffer);
 
-        for (auto &dc: drawList_)
+        RHI::CommandList &cmd = ctx.Cmd();
+        pipeline_->Bind(cmd);
+        SharedSamplers::Bind(cmd, 1);
+        materialSets_->BeginFrame();
+
+        const auto texture = [](const std::shared_ptr<Bitmap> &bitmap, const Image *fallback)
         {
-            {
-                ZoneScopedN("GBuffer WriteMaterialDescriptors");
-                WriteMaterialDescriptors(dc.material);
-            }
-            {
-                ZoneScopedN("GBuffer BindDescriptor");
-                descSet_->BindDescriptor(commandBuffer);
-            }
+            const Image *t = GpuTexture(bitmap);
+            return t ? t : fallback;
+        };
+
+        for (const auto &[mesh, material, transform]: drawList_)
+        {
+            MaterialKey key;
+            key.textures = {texture(material.albedo.Get(), fallbackWhite_.get()),
+                            texture(material.normal.Get(), fallbackNormal_.get()),
+                            texture(material.pbr.Get(), fallbackWhite_.get()),
+                            texture(material.emissive.Get(), fallbackWhite_.get())};
+
+            materialSets_->Get(key).Bind(cmd);
+
             LitPushConstants pc{};
-            pc.model           = dc.transform;
-            pc.baseColor       = dc.material.baseColor.AsVec4();
-            pc.roughnessFactor = dc.material.roughnessFactor;
-            pc.metallicFactor  = dc.material.metallicFactor;
-            pc.aoFactor        = dc.material.aoFactor;
-            pc.emissiveFactor  = dc.material.emissiveFactor;
+            pc.model           = transform;
+            pc.baseColor       = material.baseColor.AsVec4();
+            pc.roughnessFactor = material.roughnessFactor;
+            pc.metallicFactor  = material.metallicFactor;
+            pc.aoFactor        = material.aoFactor;
+            pc.emissiveFactor  = material.emissiveFactor;
 
-            vkCmdPushConstants(commandBuffer, pipeline_->GetPipelineLayout(),
-                               VK_SHADER_STAGE_VERTEX_BIT | VK_SHADER_STAGE_FRAGMENT_BIT, 0, sizeof(LitPushConstants),
-                               &pc);
+            cmd.PushConstants(RHI::ShaderStage::Vertex | RHI::ShaderStage::Fragment, 0,
+                              std::as_bytes(std::span(&pc, 1)));
 
-            {
-                ZoneScopedN("GBuffer mesh->Draw");
-                dc.mesh->Draw(commandBuffer);
-            }
+            mesh.Draw(cmd);
         }
     }
 } // namespace SF::Engine

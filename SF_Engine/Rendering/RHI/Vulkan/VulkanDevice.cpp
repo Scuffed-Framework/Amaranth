@@ -6,9 +6,11 @@
 #include <set>
 #include <type_traits>
 
-#include <Rendering/RenderSystem.hpp> // pulls in Log, same as Adapter/*.cpp
+#include <Engine/Log/Log.hpp>
+#include <Math/Math.hpp>
 
 #include "VulkanConvert.hpp"
+#include "VulkanReflect.hpp"
 
 namespace SF::RHI::Vulkan
 {
@@ -92,35 +94,29 @@ namespace SF::RHI::Vulkan
             deviceId_ = nextDeviceId.fetch_add(1);
         }
         debugLabels_ = desc.enableDebugLabels;
-        validation_  = desc.enableValidation;
 
-        // The legacy classes throw (or _Exit) on failure; convert to Result at this boundary.
-        // NOTE: Engine::Instance currently forces validation layers on and ignores DeviceDesc::enableValidation.
-        // NOTE: Engine::PhysicalDevice picks the adapter itself and ignores DeviceDesc::adapterIndex.
-        try
-        {
-            instance_       = std::make_unique<Engine::Instance>();
-            physicalDevice_ = std::make_unique<Engine::PhysicalDevice>(*instance_);
-            logicalDevice_  = std::make_unique<Engine::LogicalDevice>(*instance_, *physicalDevice_);
-        } catch (const std::exception &e)
-        {
-            Engine::Log::Error("[RHI/Vulkan] Device initialization failed: {}", e.what());
-            logicalDevice_.reset();
-            physicalDevice_.reset();
-            instance_.reset();
-            return Result::NoSuitableAdapter;
-        }
-
-        device_ = logicalDevice_->GetLogicalDevice();
+        // Instance, adapter selection and device creation live in VulkanContext; it honours DeviceDesc
+        // (validation, adapterIndex) and reports failures as Result instead of throwing.
+        auto ctx = VulkanContext::Create(desc);
+        if (!ctx)
+            return ctx.error();
+        ctx_         = std::move(*ctx);
+        device_      = ctx_->GetLogicalDevice();
+        validation_  = ctx_->ValidationEnabled();
+        debugLabels_ = debugLabels_ && ctx_->DebugUtilsEnabled();
+        if (!desc.pipelineCachePath || !*desc.pipelineCachePath)
+            pipelineCachePath_.clear();
+        else
+            pipelineCachePath_ = desc.pipelineCachePath;
 
         // Queues. If a type has no queue, alias it onto graphics. Aliased types share one mutex because
         // vkQueueSubmit needs external synchronisation per VkQueue.
-        queues_[QI(QueueType::Graphics)].queue  = logicalDevice_->GetGraphicsQueue();
-        queues_[QI(QueueType::Graphics)].family = logicalDevice_->GetGraphicsFamily();
-        queues_[QI(QueueType::Compute)].queue   = logicalDevice_->GetComputeQueue();
-        queues_[QI(QueueType::Compute)].family  = logicalDevice_->GetComputeFamily();
-        queues_[QI(QueueType::Transfer)].queue  = logicalDevice_->GetTransferQueue();
-        queues_[QI(QueueType::Transfer)].family = logicalDevice_->GetTransferFamily();
+        queues_[QI(QueueType::Graphics)].queue  = ctx_->GetGraphicsQueue();
+        queues_[QI(QueueType::Graphics)].family = ctx_->GetGraphicsFamily();
+        queues_[QI(QueueType::Compute)].queue   = ctx_->GetComputeQueue();
+        queues_[QI(QueueType::Compute)].family  = ctx_->GetComputeFamily();
+        queues_[QI(QueueType::Transfer)].queue  = ctx_->GetTransferQueue();
+        queues_[QI(QueueType::Transfer)].family = ctx_->GetTransferFamily();
 
         for (size_t i = 0; i < queues_.size(); ++i)
         {
@@ -158,8 +154,15 @@ namespace SF::RHI::Vulkan
                 return FromVkResult(vr);
         }
 
+        // Pipeline cache: seeded from disk if a path was configured (the driver rejects stale/foreign blobs).
+        std::vector<std::byte> cacheData;
+        if (!pipelineCachePath_.empty())
+            LoadPipelineCacheFile(pipelineCachePath_.c_str(), cacheData);
+
         VkPipelineCacheCreateInfo pci = {};
         pci.sType                     = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
+        pci.initialDataSize           = cacheData.size();
+        pci.pInitialData              = cacheData.empty() ? nullptr : cacheData.data();
         if (const VkResult vr = vkCreatePipelineCache(device_, &pci, nullptr, &pipelineCache_); vr != VK_SUCCESS)
             return FromVkResult(vr);
 
@@ -169,12 +172,12 @@ namespace SF::RHI::Vulkan
 
     void VulkanDevice::QueryCapabilities()
     {
-        const auto &props = physicalDevice_->GetProperties();
+        const auto &props = ctx_->GetProperties();
         const auto &lim   = props.limits;
-        const auto &f10   = logicalDevice_->GetEnabledFeatures();
-        const auto &f12   = physicalDevice_->GetVulkan12Features();
-        const auto &f13   = physicalDevice_->GetVulkan13Features();
-        const auto &mem   = physicalDevice_->GetMemoryProperties();
+        const auto &f10   = ctx_->GetEnabledFeatures();
+        const auto &f12   = ctx_->GetVulkan12Features();
+        const auto &f13   = ctx_->GetVulkan13Features();
+        const auto &mem   = ctx_->GetMemoryProperties();
 
         // ---- adapter
         adapter_.name          = props.deviceName;
@@ -185,7 +188,7 @@ namespace SF::RHI::Vulkan
         adapter_.driverVersion = props.driverVersion;
         adapter_.apiVersion    = props.apiVersion;
         adapter_.index         = 0;
-        adapter_.nativeHandle  = reinterpret_cast<void *>(physicalDevice_->GetPhysicalDevice());
+        adapter_.nativeHandle  = reinterpret_cast<void *>(ctx_->GetPhysicalDevice());
         for (uint32_t i = 0; i < mem.memoryHeapCount; ++i)
         {
             if (mem.memoryHeaps[i].flags & VK_MEMORY_HEAP_DEVICE_LOCAL_BIT)
@@ -194,11 +197,7 @@ namespace SF::RHI::Vulkan
                 adapter_.sharedSystemMemory += mem.memoryHeaps[i].size;
         }
 
-        // ---- features: reported = ENABLED on the logical device, not merely supported.
-        // Engine::LogicalDevice enables these when available: dynamic rendering, sync2, timeline semaphores,
-        // buffer device address, descriptor indexing (+ update-after-bind), and the core 1.0 set returned by
-        // GetEnabledFeatures(). It does NOT yet enable multiDrawIndirect / drawIndirectCount / shaderInt64 / any
-        // extension (mesh, RT, descriptor buffer/heap, VRS), so those report false until it does.
+        // ---- features: reported = ENABLED on the logical device (VulkanContext::CreateDevice), not merely supported.
         auto &F               = features_;
         F.dynamicRendering    = f13.dynamicRendering;
         F.synchronization2    = f13.synchronization2;
@@ -219,6 +218,23 @@ namespace SF::RHI::Vulkan
         F.samplerAnisotropy    = f10.samplerAnisotropy;
         F.textureCompressionBC = f10.textureCompressionBC;
         F.timestampQueries     = lim.timestampComputeAndGraphics;
+
+        F.depthClamp                = f10.depthClamp;
+        F.depthBiasClamp            = f10.depthBiasClamp;
+        F.independentBlend          = f10.independentBlend;
+        F.pipelineStatistics        = f10.pipelineStatisticsQuery;
+        F.multiDrawIndirect         = f10.multiDrawIndirect;
+        F.drawIndirectFirstInstance = f10.drawIndirectFirstInstance;
+        F.drawIndirectCount         = f12.drawIndirectCount;
+        F.shaderInt16               = f10.shaderInt16;
+        F.shaderInt64               = f10.shaderInt64;
+        F.shaderFloat64             = f10.shaderFloat64;
+        F.shaderFloat16             = f12.shaderFloat16;
+        F.meshShader                = ctx_->MeshShaderEnabled();
+        F.taskShader                = ctx_->MeshShaderEnabled(); // task is optional in practice; refined when needed
+        F.memoryBudgetQuery         = ctx_->MemoryBudgetEnabled();
+        // Not enabled by VulkanContext yet: ray tracing (accel structure / RT pipeline / ray query), VRS,
+        // descriptor buffer / heap, device-generated commands, conservative rasterisation.
 
         F.asyncCompute      = queues_[QI(QueueType::Compute)].family != queues_[QI(QueueType::Graphics)].family;
         F.dedicatedTransfer = queues_[QI(QueueType::Transfer)].family != queues_[QI(QueueType::Graphics)].family &&
@@ -254,7 +270,7 @@ namespace SF::RHI::Vulkan
         L.timestampPeriodNs        = lim.timestampPeriod;
         L.maxFramesInFlight        = kMaxFramesInFlight;
 
-        const auto idx             = physicalDevice_->GetDescriptorIndexingProperties();
+        const auto idx             = ctx_->GetDescriptorIndexingProperties();
         L.maxBindlessSampledImages = idx.maxDescriptorSetUpdateAfterBindSampledImages;
         L.maxBindlessStorageImages = idx.maxDescriptorSetUpdateAfterBindStorageImages;
         L.maxBindlessBuffers       = idx.maxDescriptorSetUpdateAfterBindStorageBuffers;
@@ -269,12 +285,14 @@ namespace SF::RHI::Vulkan
 
         VmaAllocatorCreateInfo ci = {};
         ci.vulkanApiVersion       = VK_API_VERSION_1_3;
-        ci.physicalDevice         = physicalDevice_->GetPhysicalDevice();
+        ci.physicalDevice         = ctx_->GetPhysicalDevice();
         ci.device                 = device_;
-        ci.instance               = instance_->GetInstance();
+        ci.instance               = ctx_->GetInstance();
         ci.pVulkanFunctions       = &fns;
         if (features_.bufferDeviceAddress)
             ci.flags |= VMA_ALLOCATOR_CREATE_BUFFER_DEVICE_ADDRESS_BIT;
+        if (ctx_->MemoryBudgetEnabled())
+            ci.flags |= VMA_ALLOCATOR_CREATE_EXT_MEMORY_BUDGET_BIT;
 
         if (const VkResult vr = vmaCreateAllocator(&ci, &allocator_); vr != VK_SUCCESS)
         {
@@ -319,6 +337,7 @@ namespace SF::RHI::Vulkan
             Engine::Log::Warning("[RHI/Vulkan] {} RHI resources were still alive at device shutdown", leaked);
 
         ReleaseRetired(~0ull);
+        ShutdownDescriptorsAndPipelines(); // after the retire queue drains: DescriptorSet retirements need the pools
 
         for (auto &q: queues_)
         {
@@ -326,6 +345,8 @@ namespace SF::RHI::Vulkan
                 vkDestroySemaphore(device_, q.timeline, nullptr);
             q.timeline = VK_NULL_HANDLE;
         }
+        if (!pipelineCachePath_.empty())
+            (void) SavePipelineCache(nullptr);
         if (pipelineCache_)
             vkDestroyPipelineCache(device_, pipelineCache_, nullptr);
         if (allocator_)
@@ -334,9 +355,7 @@ namespace SF::RHI::Vulkan
         pipelineCache_ = VK_NULL_HANDLE;
         allocator_     = nullptr;
         device_        = VK_NULL_HANDLE;
-        logicalDevice_.reset();
-        physicalDevice_.reset();
-        instance_.reset();
+        ctx_.reset(); // destroys VkDevice, debug messenger, VkInstance (in that order)
     }
 
     // ================================================================ reporting
@@ -347,7 +366,7 @@ namespace SF::RHI::Vulkan
             return false;
 
         VkFormatProperties props = {};
-        vkGetPhysicalDeviceFormatProperties(physicalDevice_->GetPhysicalDevice(), vk, &props);
+        vkGetPhysicalDeviceFormatProperties(ctx_->GetPhysicalDevice(), vk, &props);
         const VkFormatFeatureFlags have = props.optimalTilingFeatures;
 
         auto need = [&](ImageUsageFlags u, VkFormatFeatureFlags f) { return !HasFlag(usage, u) || (have & f) == f; };
@@ -364,7 +383,7 @@ namespace SF::RHI::Vulkan
         VmaBudget budgets[VK_MAX_MEMORY_HEAPS] = {};
         vmaGetHeapBudgets(allocator_, budgets);
 
-        const auto &mem = physicalDevice_->GetMemoryProperties();
+        const auto &mem = ctx_->GetMemoryProperties();
         MemoryBudget out;
         for (uint32_t i = 0; i < mem.memoryHeapCount; ++i)
         {
@@ -513,6 +532,9 @@ namespace SF::RHI::Vulkan
                 break;
             case Retired::Kind::QueryPool:
                 vkDestroyQueryPool(device_, FromU64<VkQueryPool>(r.native), nullptr);
+                break;
+            case Retired::Kind::DescriptorSet:
+                ReleaseDescriptorSet(static_cast<uint32_t>(r.native2));
                 break;
         }
     }
@@ -782,7 +804,10 @@ namespace SF::RHI::Vulkan
                 vi.viewType = id.arrayLayers > 1 ? VK_IMAGE_VIEW_TYPE_2D_ARRAY : VK_IMAGE_VIEW_TYPE_2D;
                 break;
             case ImageType::Cube:
-                vi.viewType = layerCount == 6 ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
+                if (desc.asArray)
+                    vi.viewType = VK_IMAGE_VIEW_TYPE_2D_ARRAY; // storage / per-face access to a cube image
+                else
+                    vi.viewType = layerCount == 6 ? VK_IMAGE_VIEW_TYPE_CUBE : VK_IMAGE_VIEW_TYPE_CUBE_ARRAY;
                 break;
             case ImageType::Image3D:
                 vi.viewType = VK_IMAGE_VIEW_TYPE_3D;
@@ -829,7 +854,7 @@ namespace SF::RHI::Vulkan
         si.addressModeW        = ToVk(d.w);
         si.minLod              = d.minLod;
         si.maxLod              = d.maxLod;
-        si.borderColor         = VK_BORDER_COLOR_FLOAT_OPAQUE_BLACK;
+        si.borderColor         = ToVk(d.border);
         if (features_.samplerAnisotropy && d.maxAnisotropy > 1.f)
         {
             si.anisotropyEnable = VK_TRUE;
@@ -882,8 +907,13 @@ namespace SF::RHI::Vulkan
         ci.pCode                    = reinterpret_cast<const uint32_t *>(d.bytecode.data());
 
         ShaderSlot slot;
-        slot.stage = d.stage;
-        slot.entry = d.entryPoint;
+        slot.stage      = d.stage;
+        slot.entry      = d.entryPoint;
+        slot.reflection = ReflectSpirv(d.bytecode, d.stage, d.entryPoint);
+        if (!slot.reflection.valid)
+            Engine::Log::Warning(
+                    "[RHI/Vulkan] Shader '{}' could not be reflected; pipeline validation is skipped for it",
+                    d.debugName ? d.debugName : "<unnamed>");
         if (const VkResult vr = vkCreateShaderModule(device_, &ci, nullptr, &slot.module); vr != VK_SUCCESS)
             return std::unexpected(Result::ShaderCreationFailed);
 
@@ -1222,8 +1252,8 @@ namespace SF::RHI::Vulkan
         if (region.mip >= img->desc.mipLevels || region.baseLayer + region.layerCount > img->desc.arrayLayers)
             return Result::InvalidDescription;
 
-        const ImageDesc &id = img->desc;
-        Extent3D ext        = region.imageExtent;
+        const ImageDesc &id  = img->desc;
+        Engine::Ui32Vec3 ext = region.imageExtent;
         if (ext.x == 0 || ext.y == 0 || ext.z == 0)
             ext = {std::max(1u, id.extent.x >> region.mip), std::max(1u, id.extent.y >> region.mip),
                    std::max(1u, id.extent.z >> region.mip)};
@@ -1359,29 +1389,6 @@ namespace SF::RHI::Vulkan
             SetObjectName(VK_OBJECT_TYPE_IMAGE, ToU64(s->image), name);
     }
 
-    // ================================================================ Phase A2 (not implemented yet)
-    Expected<RhiBindLayout> VulkanDevice::CreateBindLayout(const BindLayoutDesc &)
-    {
-        return std::unexpected(Result::UnsupportedFeature);
-    }
-    Expected<RhiBindGroup> VulkanDevice::CreateBindGroup(const BindGroupDesc &)
-    {
-        return std::unexpected(Result::UnsupportedFeature);
-    }
-    Expected<RhiPipeline> VulkanDevice::CreateGraphicsPipeline(const GraphicsPipelineDesc &)
-    {
-        return std::unexpected(Result::UnsupportedFeature);
-    }
-    Expected<RhiPipeline> VulkanDevice::CreateComputePipeline(const ComputePipelineDesc &)
-    {
-        return std::unexpected(Result::UnsupportedFeature);
-    }
-    void VulkanDevice::Destroy(RhiBindLayout) {}
-    void VulkanDevice::Destroy(RhiBindGroup) {}
-    void VulkanDevice::Destroy(RhiPipeline) {}
-    Result VulkanDevice::UpdateBindGroup(RhiBindGroup, std::span<const BindGroupEntry>)
-    {
-        return Result::UnsupportedFeature;
-    }
+    // Bind layouts/groups, pipelines, shader reflection access and the pipeline cache: VulkanDevicePipelines.cpp
 
 } // namespace SF::RHI::Vulkan

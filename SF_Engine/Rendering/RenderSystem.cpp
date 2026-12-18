@@ -1,64 +1,92 @@
-#define VMA_DEBUG_LOG
+#include <cstring>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
 #include "RenderSystem.hpp"
 
-#include <cstring>
-
-#include <Platform/Windowing/WindowManager.hpp>
 #include <tracy/Tracy.hpp>
-#include "SharedSamplers.hpp"
 
+#include <Engine/Engine.hpp>
+#include <Platform/Windowing/WindowManager.hpp>
 #include <Rendering/Camera/Camera.hpp>
+
+#include "Assets/Bitmaps/Bitmap.hpp"
 #include "SharedFunctions.hpp"
+#include "SharedSamplers.hpp"
 #include "Visuals/Sky/Atmosphere/LUT/AtmoLUTs.hpp"
 
 namespace SF::Engine
 {
-    RenderSystem::RenderSystem() :
-        instance(std::make_unique<Instance>()), physicalDevice(std::make_unique<PhysicalDevice>(*instance)),
-        logicalDevice(std::make_unique<LogicalDevice>(*instance, *physicalDevice)), elapsedPurge(5s)
+    namespace
     {
-        WindowManager::Get()->OnAddWindow().connect(
-                [this](Window *window, bool)
-                {
-                    surfaces.emplace_back(
-                            std::make_unique<Surface>(*instance, *physicalDevice, *logicalDevice, *window));
-                });
+        constexpr bool IsBgra(const RHI::ImageFormat f)
+        {
+            return f == RHI::ImageFormat::BGRA8Unorm || f == RHI::ImageFormat::BGRA8Srgb;
+        }
 
-        VmaAllocatorCreateInfo allocatorCreateInfo = {};
-        allocatorCreateInfo.vulkanApiVersion       = VK_API_VERSION_1_2;
-        allocatorCreateInfo.physicalDevice         = &*physicalDevice->GetPhysicalDevice();
-        allocatorCreateInfo.device                 = *logicalDevice;
-        allocatorCreateInfo.instance               = *instance;
+        constexpr bool IsRgba8(const RHI::ImageFormat f)
+        {
+            return f == RHI::ImageFormat::RGBA8Unorm || f == RHI::ImageFormat::RGBA8Srgb;
+        }
+    } // namespace
 
-        VmaVulkanFunctions vmaVulkanFunctions    = {};
-        vmaVulkanFunctions.vkGetInstanceProcAddr = vkGetInstanceProcAddr;
-        vmaVulkanFunctions.vkGetDeviceProcAddr   = vkGetDeviceProcAddr;
-        allocatorCreateInfo.pVulkanFunctions     = &vmaVulkanFunctions;
+    void RenderSystem::CreateDesc()
+    {
+        pipelineCachePath = (GetExecutablePath() / "PipelineCache.bin").string();
 
-        Log::Info("Creating VMA allocator");
-        if (const VkResult vmaResult = vmaCreateAllocator(&allocatorCreateInfo, &alloc); vmaResult != VK_SUCCESS)
-            throw std::runtime_error("Failed to create VMA allocator: " + StrVkResult(vmaResult));
-        Log::Info("VMA allocator created");
+        RHI::Backend backend = RHI::Backend::Vulkan;
+#if defined(_PLATFORM_WINDOWS) || defined(_PLATFORM_XBOX)
+        backend = RHI::Backend::D3D12;
+#endif
 
-        CreatePipelineCache();
-        Log::Info("Pipeline cache created");
+        deviceDesc = {
+                .backend             = backend,
+                .enableGpuValidation = true,
+                .framesInFlight      = 3,
+                .applicationName     = Engine::Get()->GetApplicationName().c_str(),
+                .pipelineCachePath   = pipelineCachePath.c_str(),
+        };
+    }
+
+    RenderSystem::RenderSystem()
+    {
+        CreateDesc();
+
+        if (!RHI::IsBackendAvailable(deviceDesc.backend))
+        {
+            Log::Warning("RHI backend {} is not available in this build; falling back to Vulkan",
+                         static_cast<int>(deviceDesc.backend));
+            deviceDesc.backend = RHI::Backend::Vulkan;
+        }
+
+        auto created = RHI::CreateDevice(deviceDesc);
+        if (!created)
+            throw std::runtime_error(std::string("Failed to create the RHI device: ") + RHI::ToString(created.error()));
+        device = std::move(*created);
+        RHI::SetMainDevice(device.get());
+
+        Log::Info("RHI device created: {}", device->GetAdapter().name);
+
+        WindowManager::Get()->OnAddWindow().connect([this](Window *window, bool) { AddTarget(window); });
+
         Log::Info("RenderSystem fully initialized");
     }
 
     void RenderSystem::PostInit()
     {
         SharedSamplers::CreateSamplers();
-        bindlessMgr = std::make_unique<BindlessManager>();
-        config      = std::make_unique<SMARTRenderSystemConfig>();
+        bindlessMgr = RHI::BindlessHeap::Create(*GetLogicalDevice()).value();
         CreateSharedCameraBuffer();
         AtmoLUTs::Init();
     }
 
     void RenderSystem::PreShutdown() const
     {
+        if (shutdownDone)
+            return;
+        shutdownDone = true;
+
         if (bindlessMgr)
             bindlessMgr->FlushAllPendingFrees();
         DestroySharedCameraBuffer();
@@ -68,31 +96,84 @@ namespace SF::Engine
 
     RenderSystem::~RenderSystem()
     {
-        if (logicalDevice && *logicalDevice != VK_NULL_HANDLE)
+        if (device)
+            device->WaitIdle();
+
+        renderer = nullptr; // frees the graph, its images and every pass's pipelines
+        PreShutdown();
+        bindlessMgr.reset();
+
+        for (const auto &pending: pendingCaptures)
+            if (device)
+                device->Destroy(pending.readback);
+        pendingCaptures.clear();
+
+        if (device)
         {
-            if (const VkResult res = vkDeviceWaitIdle(*logicalDevice); res == VK_ERROR_DEVICE_LOST)
-            {
-                Log::Critical("[RenderSystem] Device was lost prior to shutdown; exiting immediately, no cleanup.");
-                _Exit(EXIT_FAILURE);
-            }
+            for (auto &t: targets)
+                if (t.swapchain)
+                    device->Destroy(t.swapchain);
+            targets.clear();
         }
 
-        renderer = nullptr;
-        swapchains.clear();
-        PreShutdown();
-        vkDestroyPipelineCache(*logicalDevice, pipelineCache, nullptr);
-        vmaDestroyAllocator(alloc);
-        computeCommandPool.reset();
-        commandPools.clear();
-        for (const auto &perSurfaceBuffer: perSurfaceBuffers)
+        RHI::SetMainDevice(nullptr);
+        device.reset();
+    }
+
+    void RenderSystem::AddTarget(Window *window)
+    {
+        const auto size = window->GetSize();
+
+        RHI::SwapchainDesc desc;
+        desc.nativeWindow = window->GetWindow();
+        desc.width        = size.x;
+        desc.height       = size.y;
+        desc.imageCount   = 3;
+        desc.format       = RHI::ImageFormat::BGRA8Unorm;
+        desc.present      = RHI::PresentMode::VSync;
+
+        auto swapchain = device->CreateSwapchain(desc);
+        if (!swapchain)
         {
-            for (size_t i = 0; i < perSurfaceBuffer->flightFences.size(); i++)
+            Log::Error("Failed to create a swapchain for a window: {}", RHI::ToString(swapchain.error()));
+            return;
+        }
+
+        Target t;
+        t.window    = window;
+        t.swapchain = *swapchain;
+        t.format    = device->GetSwapchainFormat(*swapchain);
+        t.extent    = {size.x, size.y};
+        t.requested = t.extent;
+        targets.push_back(t);
+    }
+
+    void RenderSystem::ResizeTargets()
+    {
+        for (auto &t: targets)
+        {
+            if (!t.window)
+                continue;
+
+            const auto size = t.window->GetSize();
+            if (size.x == 0 || size.y == 0)
+                continue; // minimised: nothing to resize to yet
+
+            const UVec2 want{size.x, size.y};
+            if (!t.resizePending && want == t.requested)
+                continue;
+
+            ZoneScopedNC("ResizeSwapchain", 0xFF4040);
+            const RHI::Result r = device->ResizeSwapchain(t.swapchain, want.x, want.y);
+            if (RHI::Failed(r) && r != RHI::Result::NotReady)
             {
-                vkDestroyFence(*logicalDevice, perSurfaceBuffer->flightFences[i], nullptr);
-                vkDestroySemaphore(*logicalDevice, perSurfaceBuffer->renderCompletes[i], nullptr);
-                vkDestroySemaphore(*logicalDevice, perSurfaceBuffer->presentCompletes[i], nullptr);
+                Log::Error("Swapchain resize to {}x{} failed: {}", want.x, want.y, RHI::ToString(r));
+                continue;
             }
-            perSurfaceBuffer->commandBuffers.clear();
+
+            t.requested     = want;
+            t.resizePending = false;
+            t.format        = device->GetSwapchainFormat(t.swapchain);
         }
     }
 
@@ -120,17 +201,24 @@ namespace SF::Engine
         const auto mainWindow = WindowManager::Get()->GetWindow(0);
 
         // Early return if window is closing, iconified, or invalid size
-        if (!renderer || !mainWindow || mainWindow->ShouldClose() || mainWindow->IsIconified())
+        if (!renderer || targets.empty() || !mainWindow || mainWindow->ShouldClose() || mainWindow->IsIconified())
             return;
 
         if (const auto windowSize = mainWindow->GetSize(); windowSize.x == 0 || windowSize.y == 0)
             return;
 
-        if (!renderer->started)
+        ResizeTargets();
+
+        FrameGraph &graph = renderer->GetFrameGraph();
+
+        if (!renderer->IsStarted())
         {
-            ResetRenderStages();
+            // Passes build their pipelines from the formats of the images they render to, so the graph has to know
+            // the backbuffer format (and the size view-relative images are scaled from) before Start() declares them.
+            graph.SetBackbufferFormat(targets[0].format);
+            graph.SetViewExtent(targets[0].extent);
             renderer->Start();
-            renderer->started = true;
+            renderer->SetStarted(true);
         }
 
         {
@@ -140,560 +228,230 @@ namespace SF::Engine
 
         UpdateSharedCameraData();
 
-        if (auto *bindless = GetBindlessManager())
+        if (auto *bindless = GetBindlessHeap())
         {
             ZoneScopedN("Bindless::Tick");
             bindless->Tick();
         }
 
+        if (const RHI::Result r = device->BeginFrame(); RHI::Failed(r))
         {
-            ZoneScopedN("RenderStages Update");
-            for (const auto &renderStage: renderer->renderStages)
-                renderStage->Update();
-        }
-
-        bool anyOutOfDate = false;
-        for (const auto &renderStage: renderer->renderStages)
-        {
-            if (renderStage->IsOutOfDate())
+            if (r == RHI::Result::DeviceLost)
             {
-                anyOutOfDate = true;
-                break;
-            }
-        }
-
-        if (anyOutOfDate)
-        {
-            ZoneScopedNC("RecreatePass (out of date)", 0xFF4040);
-            // Rebuild ALL stages (and the swapchain if needed) for the new window size, then fall
-            // through and render + present THIS frame at the new size. Previously this returned
-            // without presenting, so during an interactive resize (a rebuild nearly every Update)
-            // no frame was ever presented and the compositor kept showing the stale old-size image
-            // with an uncovered black / garbage border where the window had grown.
-            RecreatePass();
-        }
-
-        for (auto [id, swapchain]: Enumerate(swapchains))
-        {
-            const auto &perSurfaceBuffer = perSurfaceBuffers[id];
-
-            // NOTE: removed the standalone vkWaitForFences(..., UINT64_MAX) that used to
-            // sit here. AcquireNextImage() already waits on this exact fence internally,
-            // with a bounded 1s timeout that converts a timeout into VK_ERROR_OUT_OF_DATE_KHR.
-            // The UINT64_MAX wait here had no such escape hatch: if the fence's paired
-            // Submit() was ever skipped (see the StartRenderpass failure case below,
-            // pre-fix), this call would hang forever with the window fully frozen.
-            VkResult acquireResult;
-            {
-                ZoneScopedN("AcquireNextImage");
-                acquireResult =
-                        swapchain->AcquireNextImage(perSurfaceBuffer->presentCompletes[perSurfaceBuffer->currentFrame],
-                                                    perSurfaceBuffer->flightFences[perSurfaceBuffer->currentFrame]);
-            }
-
-            static int s_consecutiveTimeouts = 0;
-            if (acquireResult == VK_TIMEOUT)
-            {
-                // The in-flight fence didn't signal within the bounded wait: presentation/GPU is
-                // stalled (e.g. compositor holding frames during an interactive resize). This is
-                // NOT an out-of-date swapchain; recreating here destroys sync objects still in
-                // flight. Skip this frame and try again. Only if it stays stuck (a skipped Submit
-                // leaves the fence unsignaled forever) fall back to a full recreate.
-                if (++s_consecutiveTimeouts < 8)
-                    return;
-                Log::Warning("[RenderSystem] Frame fence timed out {} times in a row; recreating swapchain.",
-                             s_consecutiveTimeouts);
-                s_consecutiveTimeouts = 0;
-                RecreateSwapchain();
-                return;
-            }
-            s_consecutiveTimeouts = 0;
-
-            if (acquireResult == VK_ERROR_OUT_OF_DATE_KHR)
-            {
-                RecreateSwapchain();
-                return;
-            }
-
-            if (acquireResult == VK_ERROR_DEVICE_LOST)
-            {
-                Log::Critical("[RenderSystem] VK_ERROR_DEVICE_LOST during AcquireNextImage; exiting immediately.");
+                Log::Critical("[RenderSystem] Device lost in BeginFrame; exiting immediately.");
                 std::exit(EXIT_FAILURE);
             }
-
-            if (acquireResult == VK_SUBOPTIMAL_KHR)
-            {
-                perSurfaceBuffer->framebufferResized = true;
-            } else if (acquireResult != VK_SUCCESS)
-            {
-                Log::Error("Failed to acquire swap chain image!\n");
-                return;
-            }
-
-            Pipeline::Stage stage;
-            bool wentStale = false;
-
-            if (id == 0) // async compute is per-frame state of the primary surface
-                renderer->GetFrameGraph().AsyncBeginFrame(perSurfaceBuffer->currentFrame, swapchain->GetImageCount());
-
-            for (auto &renderStage: renderer->renderStages)
-            {
-                ZoneScopedN("RenderStage record");
-                ZoneValue(static_cast<uint64_t>(stage.first));
-                auto &commandBuffer = perSurfaceBuffer->commandBuffers[perSurfaceBuffer->currentFrame];
-
-                if (!commandBuffer->IsRunning())
-                    commandBuffer->Begin(VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
-
-                if (id == 0) // once per frame, not once per surface
-                {
-                    ZoneScopedN("onRecordViewports");
-                    onRecordViewports.Broadcast(*commandBuffer.get(), perSurfaceBuffer->currentFrame);
-                }
-
-                // Async compute: close a fork whose first consumer lives in this stage, then (below)
-                // open this stage's own. Joins come before the entry barriers so those run on the
-                // graphics queue with ownership back where it belongs.
-                if (id == 0)
-                {
-                    ZoneScopedN("FrameGraph.AsyncJoinAtStageEntry");
-                    renderer->GetFrameGraph().AsyncJoinAtStageEntry(stage.first, *commandBuffer);
-                }
-
-                // Layout transitions for graph-owned transient textures this stage uses. Must precede
-                // every PreRender() of the stage (compute passes read/write them in their planned layout).
-                {
-                    ZoneScopedN("FrameGraph.EmitStageEntryBarriers");
-                    renderer->GetFrameGraph().EmitStageEntryBarriers(stage.first, *commandBuffer);
-                }
-
-                if (id == 0)
-                {
-                    ZoneScopedN("FrameGraph.AsyncFork");
-                    renderer->GetFrameGraph().AsyncFork(stage.first, *commandBuffer);
-                }
-
-                {
-                    ZoneScopedN("PassManager.PreRenderStage");
-                    for (const auto &subpass: renderStage->GetSubpasses())
-                    {
-                        stage.second = subpass.GetBinding();
-                        renderer->PassManager.PreRenderStage(stage, *commandBuffer);
-                    }
-                }
-                stage.second = 0;
-
-                // A fork whose planned consumer never ran its PreRender (disabled pass) still has to
-                // be closed before this stage's render scope begins.
-                if (id == 0)
-                    renderer->GetFrameGraph().AsyncEndOfSweep(stage.first, *commandBuffer);
-
-                // Frame-graph-driven resource barriers: this is the only point guaranteed to run
-                // after every PreRender() for this render stage (compute dispatches, etc.) and
-                // before its renderpass and therefore its attachments' LOAD_OP_CLEAR
-                // begins. Barriers can't be recorded once vkCmdBeginRenderPass has run, so this
-                // has to happen here, not inside any individual pass. A no-op for any render
-                // stage with no passes registered in the frame graph.
-                {
-                    ZoneScopedN("FrameGraph.EmitPendingBarriers");
-                    renderer->GetFrameGraph().EmitPendingBarriers(stage.first, *commandBuffer);
-                }
-
-                if (!StartRenderpass(id, *renderStage))
-                {
-                    wentStale = true;
-                    break;
-                }
-
-                {
-                    ZoneScopedN("PassManager.RenderStage");
-                    const auto &subpassList = renderStage->GetSubpasses();
-                    for (uint32_t spIndex = 0; spIndex < subpassList.size(); ++spIndex)
-                    {
-                        stage.second = subpassList[spIndex].GetBinding();
-                        renderStage->BeginSubpass(*commandBuffer, *swapchain, spIndex);
-                        renderer->PassManager.RenderStage(stage, *commandBuffer);
-                        renderStage->EndSubpass(*commandBuffer, spIndex);
-                    }
-                }
-
-                EndRenderpass(id, *renderStage);
-                stage.first++;
-            }
-
-            if (wentStale)
-            {
-                perSurfaceBuffer->framebufferResized = true;
-                RecreatePass();
-                return;
-            }
-        }
-
-        if (elapsedPurge.GetElapsed() != 0)
-        {
-            for (auto it = commandPools.begin(); it != commandPools.end();)
-            {
-                if (it->second.use_count() <= 1)
-                {
-                    it = commandPools.erase(it);
-                    continue;
-                }
-                ++it;
-            }
-        }
-    }
-
-    std::string RenderSystem::StrVkResult(const VkResult result)
-    {
-        return std::string(Reflection::enum_name<VkResult>(result));
-    }
-
-    void RenderSystem::CheckVkResult(const VkResult result)
-    {
-        if (result >= 0)
+            Log::Error("BeginFrame failed: {}", RHI::ToString(r));
             return;
-        if (result == VK_ERROR_DEVICE_LOST)
-        {
-            Log::Critical("[RenderSystem] VK_ERROR_DEVICE_LOST detected; exiting immediately, no cleanup.");
-            _Exit(EXIT_FAILURE);
         }
 
-        throw std::runtime_error("Vulkan error: " + StrVkResult(result));
+        for (size_t id = 0; id < targets.size(); ++id)
+            RenderTarget(id);
+
+        if (const RHI::Result r = device->EndFrame(); RHI::Failed(r))
+            Log::Error("EndFrame failed: {}", RHI::ToString(r));
+
+        FinishCaptures();
     }
+
+    void RenderSystem::RenderTarget(const size_t id)
+    {
+        ZoneScopedN("RenderTarget");
+        Target &t = targets[id];
+        if (!t.swapchain)
+            return;
+
+        // ---- acquire. Out-of-date is routine during resizes; the image is simply not rendered this frame.
+        RHI::SwapchainImage image;
+        {
+            ZoneScopedN("AcquireNextImage");
+            const RHI::Result a = device->AcquireNextImage(t.swapchain, image);
+            if (a == RHI::Result::SwapchainOutOfDate || a == RHI::Result::SwapchainSurfaceLost)
+            {
+                t.resizePending = true;
+                return;
+            }
+            if (a == RHI::Result::DeviceLost)
+            {
+                Log::Critical("[RenderSystem] Device lost during AcquireNextImage; exiting immediately.");
+                std::exit(EXIT_FAILURE);
+            }
+            if (RHI::Failed(a))
+            {
+                Log::Error("Failed to acquire a swapchain image: {}", RHI::ToString(a));
+                return;
+            }
+        }
+
+        // From here the image is acquired: it must be submitted and presented, even if something below fails.
+        auto cmdResult = device->AcquireCommandList(RHI::QueueType::Graphics);
+        if (!cmdResult)
+        {
+            Log::Error("Failed to acquire a command list: {}", RHI::ToString(cmdResult.error()));
+            return;
+        }
+        RHI::CommandList &cmd = **cmdResult;
+
+        if (const RHI::Result b = cmd.Begin(); RHI::Failed(b))
+        {
+            Log::Error("CommandList::Begin failed: {}", RHI::ToString(b));
+            return;
+        }
+
+        if (const RHI::ImageDesc *desc = device->GetImageDesc(image.image))
+            t.extent = {desc->extent.x, desc->extent.y};
+
+        FrameGraph &graph = renderer->GetFrameGraph();
+        if (id == 0)
+        {
+            graph.SetViewExtent(t.extent);
+            ZoneScopedN("onRecordViewports");
+            onRecordViewports.Broadcast(cmd, device->GetFrameSlot());
+        }
+
+        graph.SetBackbuffer(image, t.format, t.extent);
+        {
+            ZoneScopedN("FrameGraph::Execute");
+            graph.Execute(cmd);
+        }
+
+        RecordCapture(cmd, id, image);
+
+        cmd.End();
+
+        {
+            ZoneScopedN("Submit");
+            RHI::CommandList *lists[] = {&cmd};
+            RHI::SubmitInfo submit;
+            submit.queue = RHI::QueueType::Graphics;
+            submit.lists = lists;
+            if (const RHI::Result s = device->Submit(submit); RHI::Failed(s))
+            {
+                if (s == RHI::Result::DeviceLost)
+                {
+                    Log::Critical("[RenderSystem] Device lost during Submit; exiting immediately.");
+                    std::exit(EXIT_FAILURE);
+                }
+                Log::Error("Submit failed: {}", RHI::ToString(s));
+            }
+        }
+
+        {
+            ZoneScopedN("Present");
+            const RHI::Result p = device->Present(t.swapchain);
+            if (p == RHI::Result::SwapchainOutOfDate || p == RHI::Result::SwapchainSurfaceLost)
+            {
+                t.resizePending = true;
+            } else if (p == RHI::Result::DeviceLost)
+            {
+                Log::Critical("[RenderSystem] Device lost during Present; exiting immediately.");
+                std::exit(EXIT_FAILURE);
+            } else if (RHI::Failed(p))
+            {
+                Log::Error("Failed to present the swapchain image: {}", RHI::ToString(p));
+            }
+        }
+    }
+
+    // Screenshots
 
     void RenderSystem::CaptureScreenshot(const std::filesystem::path &filename, const size_t surfaceId) const
     {
-        auto size = WindowManager::Get()->GetWindow(0)->GetSize();
-
-        VkImage dstImage;
-        VmaAllocation dstImageMemory;
-
-        Image::CopyImage(swapchains[surfaceId]->GetActiveImage(), dstImage, dstImageMemory,
-                         surfaces[surfaceId]->GetFormat().format, {size.x, size.y, 1}, VK_IMAGE_LAYOUT_PRESENT_SRC_KHR,
-                         0, 0);
-
-        VkImageSubresource imageSubresource{};
-        imageSubresource.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT;
-
-        VkSubresourceLayout dstSubresourceLayout{};
-        vkGetImageSubresourceLayout(*logicalDevice, dstImage, &imageSubresource, &dstSubresourceLayout);
-
-        Bitmap bitmap(std::make_unique<uint8_t[]>(dstSubresourceLayout.size), size);
-
-        void *data = nullptr;
-        vmaMapMemory(alloc, dstImageMemory, &data);
-
-        memcpy(bitmap.GetData().get(), static_cast<uint8_t *>(data) + dstSubresourceLayout.offset,
-               static_cast<size_t>(dstSubresourceLayout.size));
-
-        vmaUnmapMemory(alloc, dstImageMemory);
-        vmaDestroyImage(alloc, dstImage, dstImageMemory);
-        bitmap.Write(filename);
+        captureRequests.push_back({filename, surfaceId});
     }
 
-    const RhiRenderStage *RenderSystem::GetRenderStage(const uint32_t index) const
+    void RenderSystem::RecordCapture(RHI::CommandList &cmd, const size_t id, const RHI::SwapchainImage &image)
     {
-        if (renderer)
-            return renderer->GetRenderStage(index);
-        return nullptr;
-    }
-
-    const Descriptor *RenderSystem::GetAttachment(const std::string &name) const
-    {
-        if (const auto it = attachments.find(name); it != attachments.end())
-            return it->second;
-        return nullptr;
-    }
-
-    const std::shared_ptr<CommandPool> &RenderSystem::GetCommandPool(const std::thread::id &threadId)
-    {
-        if (const auto it = commandPools.find(threadId); it != commandPools.end())
-            return it->second;
-        return commandPools.emplace(threadId, make_shared<CommandPool>(threadId)).first->second;
-    }
-
-    const std::shared_ptr<CommandPool> &RenderSystem::GetComputeCommandPool()
-    {
-        if (!computeCommandPool)
-            computeCommandPool =
-                    std::make_shared<CommandPool>(std::this_thread::get_id(), logicalDevice->GetComputeFamily());
-        return computeCommandPool;
-    }
-
-    void RenderSystem::CreatePipelineCache()
-    {
-        VkPipelineCacheCreateInfo pipelineCacheCreateInfo = {};
-        pipelineCacheCreateInfo.sType                     = VK_STRUCTURE_TYPE_PIPELINE_CACHE_CREATE_INFO;
-        CheckVkResult(vkCreatePipelineCache(*logicalDevice, &pipelineCacheCreateInfo, nullptr, &pipelineCache));
-    }
-
-    void RenderSystem::ResetRenderStages()
-    {
-        // Update render stages first so extents are populated from the window size
-        for (const auto &renderStage: renderer->renderStages)
-            renderStage->Update();
-
-        RecreateSwapchain();
-
-        for (const auto [id, swapchain]: Enumerate(swapchains))
-        {
-            if (const auto &perSurfaceBuffer = perSurfaceBuffers[id];
-                perSurfaceBuffer->flightFences.size() != swapchain->GetImageCount())
-                RecreateCommandBuffers(id);
-
-            for (const auto &renderStage: renderer->renderStages)
-                renderStage->Rebuild(*swapchain);
-        }
-
-        RecreateAttachmentsMap();
-    }
-
-    void RenderSystem::RecreateSwapchain()
-    {
-        ZoneScopedNC("RecreateSwapchain", 0xFF4040);
-        const auto window = WindowManager::Get()->GetWindow(0);
-        while (!window->ShouldClose() && (window->GetSize().x == 0 || window->GetSize().y == 0))
-            WindowManager::Get()->WaitEvents();
-
-        if (window->ShouldClose())
+        const auto matches = [id](const CaptureRequest &r) { return r.surface == id; };
+        if (std::ranges::none_of(captureRequests, matches))
             return;
 
-        CheckVkResult(vkDeviceWaitIdle(*logicalDevice));
-
-        VkExtent2D displayExtent = {.width  = WindowManager::Get()->GetWindow(0)->GetSize().x,
-                                    .height = WindowManager::Get()->GetWindow(0)->GetSize().y};
-        swapchains.resize(surfaces.size());
-        perSurfaceBuffers.resize(surfaces.size());
-        for (const auto [id, surface]: Enumerate(surfaces))
+        const Target &t = targets[id];
+        if (!IsBgra(t.format) && !IsRgba8(t.format))
         {
-            swapchains[id] = std::make_unique<RhiSwapchain>(*physicalDevice, *surface, *logicalDevice, displayExtent,
-                                                            swapchains[id].get());
+            Log::Error("CaptureScreenshot: swapchain format {} is not supported for capture (8-bit RGBA/BGRA only)",
+                       static_cast<int>(t.format));
+            std::erase_if(captureRequests, matches);
+            return;
+        }
 
-            // Explicitly destroy semaphores and fences before replacing the buffer set.
-            // Simply assigning a new PerSurfaceBuffers leaks them because the Vulkan
-            // handles are plain VkSemaphore/VkFence values with no RAII wrappers.
-            if (perSurfaceBuffers[id])
+        const uint64_t bytes = static_cast<uint64_t>(t.extent.x) * t.extent.y * 4;
+
+        RHI::BufferDesc bd;
+        bd.size      = bytes;
+        bd.usage     = RHI::BufferUsageFlags::TransferDst;
+        bd.memory    = RHI::MemoryUsage::Readback;
+        bd.debugName = "ScreenshotReadback";
+
+        for (auto &req: captureRequests)
+        {
+            if (!matches(req))
+                continue;
+
+            auto buffer = device->CreateBuffer(bd);
+            if (!buffer)
             {
-                auto &psb = *perSurfaceBuffers[id];
-                for (size_t i = 0; i < psb.flightFences.size(); i++)
-                {
-                    vkDestroyFence(*logicalDevice, psb.flightFences[i], nullptr);
-                    vkDestroySemaphore(*logicalDevice, psb.renderCompletes[i], nullptr);
-                    vkDestroySemaphore(*logicalDevice, psb.presentCompletes[i], nullptr);
-                }
-                psb.flightFences.clear();
-                psb.renderCompletes.clear();
-                psb.presentCompletes.clear();
-                psb.commandBuffers.clear();
+                Log::Error("CaptureScreenshot: readback buffer creation failed: {}", RHI::ToString(buffer.error()));
+                continue;
             }
 
-            perSurfaceBuffers[id] = std::make_unique<PerSurfaceBuffers>();
-            RecreateCommandBuffers(id);
+            // The graph leaves the backbuffer in Present; borrow it for the copy and give it back.
+            RHI::ImageBarrier toCopy;
+            toCopy.image  = image.image;
+            toCopy.before = RHI::ResourceState::Present;
+            toCopy.after  = RHI::ResourceState::CopySource;
+            cmd.Barrier(std::span(&toCopy, 1));
+
+            RHI::BufferImageCopy region;
+            region.imageExtent = {t.extent.x, t.extent.y, 1};
+            cmd.CopyImageToBuffer(image.image, *buffer, std::span(&region, 1));
+
+            RHI::ImageBarrier toPresent;
+            toPresent.image  = image.image;
+            toPresent.before = RHI::ResourceState::CopySource;
+            toPresent.after  = RHI::ResourceState::Present;
+            cmd.Barrier(std::span(&toPresent, 1));
+
+            pendingCaptures.push_back({req.path, *buffer, t.extent, t.format});
         }
 
-        CheckVkResult(vkDeviceWaitIdle(*logicalDevice));
+        std::erase_if(captureRequests, matches);
     }
 
-    void RenderSystem::RecreateCommandBuffers(const size_t surfaceId) const
+    void RenderSystem::FinishCaptures()
     {
-        auto &swapchain        = swapchains[surfaceId];
-        auto &perSurfaceBuffer = perSurfaceBuffers[surfaceId];
-
-        for (size_t i = 0; i < perSurfaceBuffer->flightFences.size(); i++)
-        {
-            vkDestroyFence(*logicalDevice, perSurfaceBuffer->flightFences[i], nullptr);
-            vkDestroySemaphore(*logicalDevice, perSurfaceBuffer->renderCompletes[i], nullptr);
-            vkDestroySemaphore(*logicalDevice, perSurfaceBuffer->presentCompletes[i], nullptr);
-        }
-
-        perSurfaceBuffer->presentCompletes.resize(swapchain->GetImageCount());
-        perSurfaceBuffer->renderCompletes.resize(swapchain->GetImageCount());
-        perSurfaceBuffer->flightFences.resize(swapchain->GetImageCount());
-        perSurfaceBuffer->commandBuffers.resize(swapchain->GetImageCount());
-
-        VkSemaphoreCreateInfo semaphoreCreateInfo = {};
-        semaphoreCreateInfo.sType                 = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO;
-
-        VkFenceCreateInfo fenceCreateInfo = {};
-        fenceCreateInfo.sType             = VK_STRUCTURE_TYPE_FENCE_CREATE_INFO;
-        fenceCreateInfo.flags             = VK_FENCE_CREATE_SIGNALED_BIT;
-
-        for (size_t i = 0; i < perSurfaceBuffer->flightFences.size(); i++)
-        {
-            CheckVkResult(vkCreateSemaphore(*logicalDevice, &semaphoreCreateInfo, nullptr,
-                                            &perSurfaceBuffer->presentCompletes[i]));
-            CheckVkResult(vkCreateSemaphore(*logicalDevice, &semaphoreCreateInfo, nullptr,
-                                            &perSurfaceBuffer->renderCompletes[i]));
-            CheckVkResult(vkCreateFence(*logicalDevice, &fenceCreateInfo, nullptr, &perSurfaceBuffer->flightFences[i]));
-            perSurfaceBuffer->commandBuffers[i] = std::make_unique<CommandBuffer>(false);
-        }
-    }
-
-    void RenderSystem::RecreatePass()
-    {
-        ZoneScopedNC("RecreatePass", 0xFF4040);
-        const VkExtent2D displayExtent = {.width  = WindowManager::Get()->GetWindow(0)->GetSize().x,
-                                          .height = WindowManager::Get()->GetWindow(0)->GetSize().y};
-
-        CheckVkResult(vkQueueWaitIdle(logicalDevice->GetGraphicsQueue()));
-
-        bool needsSwapchainRecreate = false;
-        for (const auto [sid, swapchain]: Enumerate(swapchains))
-        {
-            const auto &psb = perSurfaceBuffers[sid];
-            // Check ALL stages for a swapchain attachment, not just the one
-            // passed in; RecreatePass may be invoked with any stage as the
-            // trigger, and that stage might not be the one that owns swapchain.
-            const bool anyStageHasSwapchain =
-                    std::ranges::any_of(renderer->renderStages, [](const auto &rs) { return rs->HasSwapchain(); });
-
-            if (anyStageHasSwapchain && (psb->framebufferResized || !swapchain->IsSameExtent(displayExtent)))
-            {
-                needsSwapchainRecreate = true;
-            }
-        }
-
-        if (needsSwapchainRecreate)
-            RecreateSwapchain();
-
-        for (const auto [sid, swapchain]: Enumerate(swapchains))
-        {
-            if (perSurfaceBuffers[sid]->flightFences.size() != swapchain->GetImageCount())
-                RecreateCommandBuffers(sid);
-
-            for (const auto &stage: renderer->renderStages)
-                stage->Rebuild(*swapchain);
-        }
-
-        RecreateAttachmentsMap();
-    }
-
-    void RenderSystem::RecreateAttachmentsMap()
-    {
-        ++attachmentGeneration;
-        attachments.clear();
-
-        for (const auto &renderStage: renderer->renderStages)
-            attachments.insert(renderStage->descriptors.begin(), renderStage->descriptors.end());
-    }
-
-    bool RenderSystem::StartRenderpass(const size_t surfaceId, const RhiRenderStage &renderStage) const
-    {
-        ZoneScopedN("StartRenderpass");
-        // Staleness is now handled up-front in Update(), so this should never
-        // be true here. Kept as a safety net only; no RecreatePass call,
-        // since calling it mid-loop is what caused the resize deadlock.
-        if (renderStage.IsOutOfDate())
-            return false;
-
-        auto &swapchain           = swapchains[surfaceId];
-        auto &perSurfaceBuffer    = perSurfaceBuffers[surfaceId];
-        const auto &commandBuffer = perSurfaceBuffer->commandBuffers[perSurfaceBuffer->currentFrame];
-
-        if (!commandBuffer->IsRunning())
-            commandBuffer->Begin(VK_COMMAND_BUFFER_USAGE_SIMULTANEOUS_USE_BIT);
-
-        // Use the stage's own framebuffer extent (clamped to the swapchain for swapchain stages),
-        // NOT the raw swapchain extent: non-swapchain stages' attachments are sized from the
-        // window, and a render area/viewport larger than the framebuffer is UB (GPU hang).
-        const UVec2 stageExtent   = renderStage.GetEffectiveExtent(*swapchain);
-        const VkExtent2D scExtent = {.width = stageExtent.x, .height = stageExtent.y};
-        VkRect2D renderArea       = {};
-        renderArea.offset         = {.x = 0, .y = 0};
-        renderArea.extent         = scExtent;
-
-        VkViewport viewport = {};
-        viewport.x          = 0.0f;
-        viewport.y          = 0.0f;
-        viewport.width      = static_cast<float>(scExtent.width);
-        viewport.height     = static_cast<float>(scExtent.height);
-        viewport.minDepth   = 0.0f;
-        viewport.maxDepth   = 1.0f;
-        // Viewport/scissor are dynamic state and persist across the vkCmdBeginRendering scopes of
-        // this stage's subpasses, same as they did across vkCmdNextSubpass.
-        vkCmdSetViewport(*commandBuffer, 0, 1, &viewport);
-
-        VkRect2D scissor = {};
-        scissor.offset   = renderArea.offset;
-        scissor.extent   = renderArea.extent;
-        vkCmdSetScissor(*commandBuffer, 0, 1, &scissor);
-
-        // Attachment layout transitions (UNDEFINED -> *_ATTACHMENT_OPTIMAL). The actual
-        // vkCmdBeginRendering happens per subpass in Update().
-        renderStage.BeginStage(*commandBuffer, *swapchain);
-
-        return true;
-    }
-
-    void RenderSystem::EndRenderpass(const size_t surfaceId, const RhiRenderStage &renderStage) const
-    {
-        ZoneScopedN("EndRenderpass");
-        const auto presentQueue      = logicalDevice->GetPresentQueue();
-        const auto &swapchain        = swapchains[surfaceId];
-        const auto &perSurfaceBuffer = perSurfaceBuffers[surfaceId];
-        const auto &commandBuffer    = perSurfaceBuffer->commandBuffers[perSurfaceBuffer->currentFrame];
-
-        // Last subpass already ended its rendering scope; transition attachments to their
-        // resting layouts (SHADER_READ_ONLY / DEPTH_STENCIL_READ_ONLY / PRESENT_SRC).
-        renderStage.EndStage(*commandBuffer, *swapchain);
-
-        if (!renderStage.HasSwapchain())
+        if (pendingCaptures.empty())
             return;
 
-        // Last stage of the frame: no async work may still be in flight past the final submission.
-        if (surfaceId == 0)
-            renderer->GetFrameGraph().AsyncFinish(*commandBuffer);
+        device->WaitQueueIdle(RHI::QueueType::Graphics); // the copy was in the frame we just submitted
 
-        const uint32_t imageIndex = swapchain->GetActiveImageIndex();
-
+        for (const auto &pending: pendingCaptures)
         {
-            ZoneScopedN("CommandBuffer End+Submit");
-            commandBuffer->End();
-            // vkQueueSubmit2 path: also carries any timeline waits left by an async-compute join.
-            const SemaphoreOp acquire{perSurfaceBuffer->presentCompletes[perSurfaceBuffer->currentFrame], 0,
-                                      VK_PIPELINE_STAGE_2_COLOR_ATTACHMENT_OUTPUT_BIT};
-            const SemaphoreOp rendered{perSurfaceBuffer->renderCompletes[imageIndex], 0,
-                                       VK_PIPELINE_STAGE_2_ALL_COMMANDS_BIT};
-            commandBuffer->SubmitOps({&acquire, 1}, {&rendered, 1},
-                                     perSurfaceBuffer->flightFences[perSurfaceBuffer->currentFrame]);
+            const size_t bytes = static_cast<size_t>(pending.extent.x) * pending.extent.y * 4;
+            auto data          = std::make_unique<uint8_t[]>(bytes);
+
+            const RHI::Result r = device->ReadbackBuffer(
+                    pending.readback, 0, std::span<std::byte>(reinterpret_cast<std::byte *>(data.get()), bytes));
+            device->Destroy(pending.readback);
+            if (RHI::Failed(r))
+            {
+                Log::Error("CaptureScreenshot: readback failed: {}", RHI::ToString(r));
+                continue;
+            }
+
+            if (IsBgra(pending.format)) // Bitmap writers expect RGBA
+                for (size_t i = 0; i < bytes; i += 4)
+                    std::swap(data[i], data[i + 2]);
+
+            const RHI::ImageFormat out =
+                    pending.format == RHI::ImageFormat::BGRA8Srgb || pending.format == RHI::ImageFormat::RGBA8Srgb
+                            ? RHI::ImageFormat::RGBA8Srgb
+                            : RHI::ImageFormat::RGBA8Unorm;
+            Bitmap bitmap(std::move(data), Ui32Vec3{pending.extent.x, pending.extent.y, 1}, out);
+            File path(std::filesystem::path("Screenshot-" + GetDateTime()));
+            bitmap.Write(path);
         }
 
-        VkResult presentResult;
-        {
-            ZoneScopedN("QueuePresent");
-            presentResult = swapchain->QueuePresent(presentQueue, perSurfaceBuffer->renderCompletes[imageIndex]);
-        }
-
-        if (presentResult == VK_ERROR_OUT_OF_DATE_KHR || presentResult == VK_SUBOPTIMAL_KHR ||
-            presentResult == VK_ERROR_SURFACE_LOST_KHR)
-        {
-            perSurfaceBuffer->framebufferResized = true;
-        } else if (presentResult == VK_ERROR_DEVICE_LOST)
-        {
-            Log::Critical("[RenderSystem] VK_ERROR_DEVICE_LOST during QueuePresent; exiting immediately.");
-            std::exit(EXIT_FAILURE);
-        } else if (presentResult != VK_SUCCESS)
-        {
-            CheckVkResult(presentResult);
-            Log::Error("Failed to present swap chain image!\n");
-        }
-
-        perSurfaceBuffer->currentFrame = (perSurfaceBuffer->currentFrame + 1) % swapchain->GetImageCount();
-    }
-
-    uint32_t RenderSystem::GetVkAPIVersion()
-    {
-        uint32_t apiVersion = 0;
-
-        // vkEnumerateInstanceVersion is available in Vulkan 1.1+
-        if (vkEnumerateInstanceVersion(&apiVersion) == VK_SUCCESS)
-        {
-            const uint32_t major = VK_API_VERSION_MAJOR(apiVersion);
-            const uint32_t minor = VK_API_VERSION_MINOR(apiVersion);
-            const uint32_t patch = VK_API_VERSION_PATCH(apiVersion);
-
-            return VK_MAKE_VERSION(major, minor, patch);
-        }
-        return VK_API_VERSION_1_0;
+        pendingCaptures.clear();
     }
 } // namespace SF::Engine

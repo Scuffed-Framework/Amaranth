@@ -2,10 +2,8 @@
 
 #include <EntityComponentSystem/Component.hpp>
 #include <LowLevel/XML/XMLModule.hpp>
-#include <Math/Matrix.hpp>
-#include <Math/Vector.hpp>
-#include <Scene/SceneSerialization.hpp>
-#include <glm/gtx/euler_angles.hpp>
+#include <Math/Math.hpp>
+#include <Math/TypeSerialization.hpp>
 
 #include <LowLevel/Reflection/RTTI/SerializeContext.hpp>
 
@@ -45,7 +43,7 @@ namespace SF::Engine
     class Rotation
     {
     public:
-        friend bool operator==(const Rotation &a, const Rotation &b) { return abs(glm::dot(a.q, b.q)) > 1.0f - 1e-6f; }
+        friend bool operator==(const Rotation &a, const Rotation &b) { return abs(dot(a.q, b.q)) > 1.0f - 1e-6f; }
 
         Rotation() = default;
         Rotation(const Quaternion &q) : q(normalize(q)) {}
@@ -148,20 +146,20 @@ namespace SF::Engine
         void Serialize(XMLNode &node) const override
         {
             Component::Serialize(node);
-            SerializeVec3(node, "position", position);
+            SerializeVec(node, "position", position);
             node.SetAttribute("rotation", rotation.Quat());
-            SerializeVec3(node, "scale", scale);
+            SerializeVec(node, "scale", scale);
         }
 
         void Deserialize(const XMLNode &node) override
         {
             Component::Deserialize(node);
-            position = DeserializeVec3(node, "position");
+            DeserializeVec(node, "position", position);
 
             Quaternion q;
             rotation = node.GetAttribute("rotation", q) ? Rotation(q) : Rotation{};
 
-            scale = DeserializeVec3(node, "scale", {1.f, 1.f, 1.f});
+            DeserializeVec(node, "scale", scale, {1.f, 1.f, 1.f});
         }
 
         // Local TRS composed up the parent chain, using the same degrees convention as ToMatrix().

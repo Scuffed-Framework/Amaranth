@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <array>
 #include <cstdint>
 
@@ -10,13 +10,13 @@ namespace SF::Engine
     // (gasgiant/FFT-Ocean). Two per cascade (local + swell), 4 cascades = 8.
     struct SpectrumParameters
     {
-        float scale = 1.0f;
-        float angle = 0.0f;
-        float spreadBlend = 1.0f;
-        float swell = 0.5f;
-        float alpha = 0.0002f;
-        float peakOmega = 1.0f;
-        float gamma = 1.0f;
+        float scale          = 1.0f;
+        float angle          = 0.0f;
+        float spreadBlend    = 1.0f;
+        float swell          = 0.5f;
+        float alpha          = 0.0002f;
+        float peakOmega      = 1.0f;
+        float gamma          = 1.0f;
         float shortWavesFade = 0.01f;
     };
     static_assert(sizeof(SpectrumParameters) == 32, "std430 layout mismatch");
@@ -34,24 +34,24 @@ namespace SF::Engine
         float lengthScale2 = 50.0f;
         float lengthScale3 = 10.0f;
 
-        float gravity = 9.81f;
-        float depth = 500.0f;
+        float gravity    = 9.81f;
+        float depth      = 500.0f;
         float repeatTime = 200.0f; // seconds before the FFT field tiles/loops
-        float damping = 0.001f;
+        float damping    = 0.001f;
 
-        float lowCutoff = 0.0001f;
+        float lowCutoff  = 0.0001f;
         float highCutoff = 9000.0f;
 
         // Choppiness (per-axis displacement scale, Tessendorf's "lambda").
-        Vec2 lambda = Vec2(1.0f, 1.0f);
+        Vec2 lambda         = Vec2(1.0f, 1.0f);
         Vec2 normalStrength = Vec2(1.0f, 1.0f);
 
         int seed = 12345;
 
         // Foam accumulation (jacobian-based, Acerola/gasgiant model).
-        float foamBias = 1.0f;
+        float foamBias      = 1.0f;
         float foamDecayRate = 0.05f;
-        float foamAdd = 0.5f;
+        float foamAdd       = 0.5f;
         float foamThreshold = 0.0f;
 
         Vec2 wind = Vec2(1.0f, 1.0f);
@@ -63,18 +63,18 @@ namespace SF::Engine
             std::array<SpectrumParameters, 8> s{};
             for (int i = 0; i < 4; ++i)
             {
-                s[i * 2].scale = 1.0f;
-                s[i * 2].alpha = 0.0002f - i * 0.00003f;
-                s[i * 2].peakOmega = 0.8f + i * 0.6f;
-                s[i * 2].gamma = 1.0f;
+                s[i * 2].scale          = 1.0f;
+                s[i * 2].alpha          = 0.0002f - i * 0.00003f;
+                s[i * 2].peakOmega      = 0.8f + i * 0.6f;
+                s[i * 2].gamma          = 1.0f;
                 s[i * 2].shortWavesFade = 0.01f + i * 0.05f;
-                s[i * 2].spreadBlend = 1.0f;
+                s[i * 2].spreadBlend    = 1.0f;
 
-                s[i * 2 + 1].scale = (i < 2) ? 1.0f : 0.0f; // swell only on large cascades
-                s[i * 2 + 1].alpha = 0.0001f;
-                s[i * 2 + 1].peakOmega = 0.5f;
-                s[i * 2 + 1].gamma = 5.0f;
-                s[i * 2 + 1].swell = 0.8f;
+                s[i * 2 + 1].scale          = (i < 2) ? 1.0f : 0.0f; // swell only on large cascades
+                s[i * 2 + 1].alpha          = 0.0001f;
+                s[i * 2 + 1].peakOmega      = 0.5f;
+                s[i * 2 + 1].gamma          = 5.0f;
+                s[i * 2 + 1].swell          = 0.8f;
                 s[i * 2 + 1].shortWavesFade = 0.005f;
             }
             return s;

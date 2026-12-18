@@ -1,6 +1,6 @@
 #pragma once
 
-#include <Math/BasicMath.hpp>
+#include <Math/Math.hpp>
 #include <Platform/Windowing/Window.hpp>
 #include <Rendering/Camera/Camera.hpp>
 #include <algorithm>

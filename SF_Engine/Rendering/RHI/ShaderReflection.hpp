@@ -33,11 +33,35 @@ namespace SF::RHI
         VertexFormat format = VertexFormat::Float4;
     };
 
+    /// One member of a uniform / storage / push-constant block. `offset` is from the start of the block
+    /// (for push constants: from the start of the push-constant range, i.e. absolute).
+    struct ReflectedMember
+    {
+        std::string name;
+        uint32_t offset = 0;
+        uint32_t size   = 0;
+    };
+
+    /// A uniform or storage buffer block: what UniformHandler / StorageHandler size buffers and look up members from.
+    struct ReflectedBlock
+    {
+        std::string name;
+        uint32_t set     = 0;
+        uint32_t binding = 0;
+        uint32_t size    = 0; // block size in bytes (excludes a trailing runtime array)
+        DescriptorType type = DescriptorType::UniformBuffer;
+        ShaderStage stages  = ShaderStage::None;
+        std::vector<ReflectedMember> members;
+    };
+
     struct ShaderReflection
     {
         std::vector<ReflectedBinding> bindings;
+        std::vector<ReflectedBlock> blocks;             // uniform + storage buffer blocks, in binding order
         std::vector<ReflectedVertexInput> vertexInputs; // vertex stage only
         PushConstantRange pushConstants{};              // size == 0 -> none
+        std::string pushConstantName;                   // name of the push-constant block, if any
+        std::vector<ReflectedMember> pushConstantMembers;
         uint32_t localSize[3] = {0, 0, 0};              // compute / mesh / task
         bool valid            = false;                  // false if reflection was unavailable (validation is skipped)
     };

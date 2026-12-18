@@ -1,22 +1,22 @@
 #pragma once
 
 #include <Gui/ImGui/UIRegistry.hpp>
-#include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-#include <Rendering/RHI/Descriptors/DescriptorSet.hpp>
+#include <Math/Math.hpp>
+#include <Rendering/FrameGraph/FrameGraphPass.hpp>
+#include <Rendering/FrameGraph/GraphBindGroup.hpp>
 #include <Rendering/RHI/Memory/UniformBuffer.hpp>
 #include <Rendering/RHI/Pipelines/ComputePipeline.hpp>
 #include <Rendering/RHI/Pipelines/RhiRenderPipeline.hpp>
-#include <Rendering/Visuals/LUT/AlligatorNoiseLUT.hpp>
-#include <Rendering/Visuals/LUT/BlueNoiseLUT.hpp>
 #include <Rendering/Visuals/Sky/Atmosphere/AtmosphereParams.hpp>
+
 #include "../Atmosphere/LUT/AerialPerspectiveLUT.hpp"
 #include "../Atmosphere/LUT/MultiScatterLUT.hpp"
 #include "../Atmosphere/LUT/TransmittanceLUT.hpp"
 #include "CloudNoise.hpp"
 
-#include <Math/BasicMath.hpp>
 #include <cstdint>
 #include <memory>
+#include <string>
 
 namespace SF::Engine
 {
@@ -64,20 +64,38 @@ namespace SF::Engine
     static_assert(sizeof(CloudData) == 112, "CloudData size mismatch - check cpu/gpu side");
     static_assert(sizeof(CloudData) % 16 == 0, "CloudData must satisfy std140 alignment");
 
-    class CloudSFERenderpass : public EngineRenderpass
+    /**
+     * @brief Volumetric clouds, compute half: raymarch (quarter res) -> temporal reconstruct (full res) ->
+     * composite (full res) in one graph pass. CloudBlitPass then blends the premultiplied composite into "hdr".
+     *
+     * Graph resources (all names suffixed with the instance name):
+     *   reads   "gbuf_depth", "skyview_lut", "aerial_color", "aerial_trans", "aerial_range"
+     *           (the atmosphere pass bakes the last four; the graph orders this pass after it)
+     *   creates cloud_render, cloud_depth, cloud_fog (quarter res, transient)  and  cloud_composite (full res)
+     *   writes  cloud_recon_{color,depth,fog}_{0,1}  persistent ping-pong history, initialised to "no cloud"
+     *           ((0,0,0,1): zero light, transmittance 1) whenever (re)allocated, which is what the old per-slot
+     *           history ring and its dummy texture used to emulate
+     * The static noise textures (CloudNoiseLUTs) are bound directly; the frame graph doesn't track them.
+     */
+    class CloudSFERenderpass : public RenderPass
     {
     public:
-        explicit CloudSFERenderpass(const Pipeline::Stage &stage, const std::shared_ptr<AtmosphereData> &data);
-        ~CloudSFERenderpass() override = default;
+        explicit CloudSFERenderpass(const std::shared_ptr<AtmosphereData> &data, std::string name = "Earth");
+        ~CloudSFERenderpass() override { UIRegistry::Get().Unregister(uiHandle); };
+
+        void Declare(PassBuilder &b) override;
+        void Execute(PassContext &ctx) override;
 
         void SetFrameData(const Mat4 &invProj, const Mat4 &invView, const Vec3 &cameraPos, const Vec3 &planetPos,
-                          const Vec3 &sunDir, Vec2 screenSize);
-
-        void PreRender(const CommandBuffer &cmd) override;
-
-        void Render(const CommandBuffer &) override;
+                          const Vec3 &sunDir, Vec2 screenSize) const;
 
         void DrawImGuiPanel();
+
+        [[nodiscard]] ResourceHandle GetCompositeResource() const { return composite_; }
+        [[nodiscard]] bool DrawThisFrame() const { return drawThisFrame_; }
+        [[nodiscard]] const std::string &GetName() const { return name_; }
+
+        bool enabled = true;
 
         float minAlt = 1500.0f; // metres above planet surface
         float maxAlt = 6000.0f;
@@ -123,12 +141,12 @@ namespace SF::Engine
         static bool isWindowOpen;
 
     private:
-        void BindDescriptors() const;
         void UpdateCloudData();
 
+        std::string name_;
         std::shared_ptr<AtmosphereData> data_;
-        std::unique_ptr<UniformBuffer> atmoUBO_;   // binding=0
-        std::unique_ptr<UniformBuffer> CloudData_; // binding=1
+        std::unique_ptr<UniformBuffer> atmoUBO_;   // binding=29
+        std::unique_ptr<UniformBuffer> CloudData_; // binding=21
 
         std::unique_ptr<CloudNoiseLUTs> cloudNoise_;
 
@@ -136,42 +154,39 @@ namespace SF::Engine
         std::unique_ptr<ComputePipeline> reconstructPipeline_;
         std::unique_ptr<ComputePipeline> compositePipeline_;
 
-        std::unique_ptr<DescriptorSet> raymarchSet_; // written once in BindDescriptors(), never re-written per frame
+        std::unique_ptr<GraphBindGroup> raymarchSet_;
+        // Reconstruct/composite: one per history parity (cur = parity, history = 1 - parity)
+        std::unique_ptr<GraphBindGroup> reconstructSet_[2];
+        std::unique_ptr<GraphBindGroup> compositeSet_[2];
 
-        static constexpr uint32_t kFramesInFlight = 3;
-        std::unique_ptr<DescriptorSet> reconstructSet_[kFramesInFlight];
-        std::unique_ptr<DescriptorSet> compositeSet_[kFramesInFlight];
+        ResourceHandle cloudRender_ = kInvalidResource;
+        ResourceHandle composite_   = kInvalidResource;
+        ResourceHandle reconColor_[2]{kInvalidResource, kInvalidResource};
 
-        Vec3 cachedSunDir_{0.577f, 0.577f, 0.577f};
         float totalTime_{0.0f};
+        uint32_t frameCounter_ = 0;
+        uint32_t parity_       = 0;
+        bool drawThisFrame_    = false;
 
-        const Image2d *lastColorImg_    = nullptr;
-        const ImageDepth *lastDepthImg_ = nullptr;
-
-        uint64_t lastAttachmentGeneration_ = 0;
-        uint32_t frameCounter_             = 0;
-
-        std::unique_ptr<Image2d> cloudRenderRT_; // binding 2/3  rgba16f
-        std::unique_ptr<Image2d> cloudDepthRT_;  // binding 14/15 r32f
-        std::unique_ptr<Image2d> cloudFogRT_;    // binding 22/23 rgba16f
-
-        std::unique_ptr<Image2d> reconColor_[kFramesInFlight]; // binding 12(write)/13(read)/18(history)
-        std::unique_ptr<Image2d> reconDepth_[kFramesInFlight]; // binding 16(write)/17(read)/19(history)
-        std::unique_ptr<Image2d> reconFog_[kFramesInFlight];   // binding 24(write)/25(read)/26(history)
-
-        uint32_t framesSinceStart_ = 0;
-        uint32_t frameSlot_        = 0; // monotonically increasing, index with % kFramesInFlight
-        bool firstFrame_           = true;
-        // fahh
-        std::unique_ptr<Image2d> dummyTexture_;
-
-        // Composite compute writes premultiplied cloud colour here; Render() blends it into "hdr".
-        // (Writing "hdr" from PreRender gets wiped by stage 1's render-pass clear.)
-        std::unique_ptr<Image2d> cloudCompositeRT_;
-        std::unique_ptr<RhiRenderPipeline> blitPipeline_;
-        std::unique_ptr<DescriptorSet> blitSet_;
-        bool drawThisFrame_ = false;
-        size_t uiHandle;
+        std::size_t uiHandle = 0;
     };
 
+    /**
+     * @brief Blends the cloud composite (premultiplied) into "hdr" with a fullscreen triangle. Declared after the
+     * atmosphere composite so clouds draw over the sky.
+     */
+    class CloudBlitPass : public RenderPass
+    {
+    public:
+        explicit CloudBlitPass(CloudSFERenderpass &clouds);
+        ~CloudBlitPass() override = default;
+
+        void Declare(PassBuilder &b) override;
+        void Execute(PassContext &ctx) override;
+
+    private:
+        CloudSFERenderpass &clouds_;
+        std::unique_ptr<RhiRenderPipeline> pipeline_;
+        std::unique_ptr<GraphBindGroup> bindings_;
+    };
 } // namespace SF::Engine

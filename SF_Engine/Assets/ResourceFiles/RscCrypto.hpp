@@ -1,9 +1,7 @@
 #pragma once
 
 #include <array>
-#include <cstdint>
 #include <span>
-#include <string_view>
 #include <vector>
 
 #include <sodium.h>
@@ -21,30 +19,20 @@ namespace SF::Engine
     namespace detail
     {
         // !! CHANGE THESE BEFORE SHIPPING !!
-        inline constexpr uint8_t KEY_HALF_A_RAW[16] = {
-            0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE,
-            0xF0, 0x0D, 0xFA, 0xCE, 0x12, 0x34, 0x56, 0x78};
-        inline constexpr uint8_t KEY_HALF_A_MASK[16] = {
-            0x5A, 0x3C, 0x71, 0x88, 0xA1, 0x0F, 0x2D, 0xE9,
-            0x44, 0xBB, 0x91, 0x67, 0xC3, 0x55, 0x0A, 0xF2};
+        inline constexpr uint8_t KEY_HALF_A_RAW[16]  = {0xDE, 0xAD, 0xBE, 0xEF, 0xCA, 0xFE, 0xBA, 0xBE,
+                                                        0xF0, 0x0D, 0xFA, 0xCE, 0x12, 0x34, 0x56, 0x78};
+        inline constexpr uint8_t KEY_HALF_A_MASK[16] = {0x5A, 0x3C, 0x71, 0x88, 0xA1, 0x0F, 0x2D, 0xE9,
+                                                        0x44, 0xBB, 0x91, 0x67, 0xC3, 0x55, 0x0A, 0xF2};
         // What is actually stored in the binary (XOR of raw ^ mask)
         inline constexpr uint8_t KEY_HALF_A_STORED[16] = {
-            KEY_HALF_A_RAW[0] ^ KEY_HALF_A_MASK[0],
-            KEY_HALF_A_RAW[1] ^ KEY_HALF_A_MASK[1],
-            KEY_HALF_A_RAW[2] ^ KEY_HALF_A_MASK[2],
-            KEY_HALF_A_RAW[3] ^ KEY_HALF_A_MASK[3],
-            KEY_HALF_A_RAW[4] ^ KEY_HALF_A_MASK[4],
-            KEY_HALF_A_RAW[5] ^ KEY_HALF_A_MASK[5],
-            KEY_HALF_A_RAW[6] ^ KEY_HALF_A_MASK[6],
-            KEY_HALF_A_RAW[7] ^ KEY_HALF_A_MASK[7],
-            KEY_HALF_A_RAW[8] ^ KEY_HALF_A_MASK[8],
-            KEY_HALF_A_RAW[9] ^ KEY_HALF_A_MASK[9],
-            KEY_HALF_A_RAW[10] ^ KEY_HALF_A_MASK[10],
-            KEY_HALF_A_RAW[11] ^ KEY_HALF_A_MASK[11],
-            KEY_HALF_A_RAW[12] ^ KEY_HALF_A_MASK[12],
-            KEY_HALF_A_RAW[13] ^ KEY_HALF_A_MASK[13],
-            KEY_HALF_A_RAW[14] ^ KEY_HALF_A_MASK[14],
-            KEY_HALF_A_RAW[15] ^ KEY_HALF_A_MASK[15],
+                KEY_HALF_A_RAW[0] ^ KEY_HALF_A_MASK[0],   KEY_HALF_A_RAW[1] ^ KEY_HALF_A_MASK[1],
+                KEY_HALF_A_RAW[2] ^ KEY_HALF_A_MASK[2],   KEY_HALF_A_RAW[3] ^ KEY_HALF_A_MASK[3],
+                KEY_HALF_A_RAW[4] ^ KEY_HALF_A_MASK[4],   KEY_HALF_A_RAW[5] ^ KEY_HALF_A_MASK[5],
+                KEY_HALF_A_RAW[6] ^ KEY_HALF_A_MASK[6],   KEY_HALF_A_RAW[7] ^ KEY_HALF_A_MASK[7],
+                KEY_HALF_A_RAW[8] ^ KEY_HALF_A_MASK[8],   KEY_HALF_A_RAW[9] ^ KEY_HALF_A_MASK[9],
+                KEY_HALF_A_RAW[10] ^ KEY_HALF_A_MASK[10], KEY_HALF_A_RAW[11] ^ KEY_HALF_A_MASK[11],
+                KEY_HALF_A_RAW[12] ^ KEY_HALF_A_MASK[12], KEY_HALF_A_RAW[13] ^ KEY_HALF_A_MASK[13],
+                KEY_HALF_A_RAW[14] ^ KEY_HALF_A_MASK[14], KEY_HALF_A_RAW[15] ^ KEY_HALF_A_MASK[15],
         };
     } // namespace detail
 
@@ -74,6 +62,10 @@ namespace SF::Engine
         // Returned array should be sodium_memzero'd after use.
         static std::array<uint8_t, 32> Derive(const BuildInfo &info);
 
+        // Non-secret 64-bit fingerprint of the BuildInfo, stored in the .rsc header so a mismatching
+        // executable/package pair is rejected up front.
+        static uint64_t BuildId(const BuildInfo &info);
+
         // Wipe a key buffer from memory (wraps sodium_memzero)
         static void Wipe(std::array<uint8_t, 32> &key);
 
@@ -94,6 +86,9 @@ namespace SF::Engine
         uint8_t bytes[crypto_aead_chacha20poly1305_ietf_NPUBBYTES]; // 12
 
         static RscNonce Derive(uint64_t entryIndex, uint64_t nameHash);
+
+        // BLAKE2b over arbitrary material (ARP uses packageId || segmentId || recordIndex).
+        static RscNonce Derive(std::span<const uint8_t> material);
     };
 
     //  RscByteShuffler
@@ -110,7 +105,7 @@ namespace SF::Engine
     //  Inverse (after decompress):
     //    Reverse the stride-split back to interleaved layout.
     //
-    //  stride is written into the ResourceEntryDescriptor.flags so the
+    //  stride is written into the record (shuffleStride) so the
     //  decompressor knows how to undo it without guessing.
     class RscByteShuffler
     {
@@ -119,13 +114,10 @@ namespace SF::Engine
         static constexpr uint8_t AUTO_STRIDE = 0;
 
         // Returns the shuffled bytes and writes the chosen stride to outStride
-        static std::vector<uint8_t> Shuffle(std::span<const uint8_t> src,
-                                            uint8_t stride,
-                                            uint8_t &outStride);
+        static std::vector<uint8_t> Shuffle(std::span<const uint8_t> src, uint8_t stride, uint8_t &outStride);
 
         // Undoes Shuffle, stride must match what Shuffle produced
-        static std::vector<uint8_t> Unshuffle(std::span<const uint8_t> src,
-                                              uint8_t stride);
+        static std::vector<uint8_t> Unshuffle(std::span<const uint8_t> src, uint8_t stride);
 
     private:
         static uint8_t PickStride(size_t dataSize);
@@ -147,14 +139,48 @@ namespace SF::Engine
 
         // Encrypt plaintext in-place, appending the 16-byte tag.
         // output.size() == input.size() + TAG_BYTES
-        static std::vector<uint8_t> Encrypt(std::span<const uint8_t> plaintext,
-                                            const std::array<uint8_t, 32> &key,
-                                            const RscNonce &nonce);
+        // `aad` is authenticated but not encrypted (ARP binds package/segment/record/asset ids here).
+        static std::vector<uint8_t> Encrypt(std::span<const uint8_t> plaintext, const std::array<uint8_t, 32> &key,
+                                            const RscNonce &nonce, std::span<const uint8_t> aad = {});
 
         // Decrypt and authenticate.  Returns empty vector on tag mismatch.
         static std::vector<uint8_t> Decrypt(std::span<const uint8_t> ciphertext, // includes tag
-                                            const std::array<uint8_t, 32> &key,
-                                            const RscNonce &nonce);
+                                            const std::array<uint8_t, 32> &key, const RscNonce &nonce,
+                                            std::span<const uint8_t> aad = {});
+    };
+
+    //  RscKeyWrap, per-segment key record: nonce(12) | AEAD(segmentKey)(32 + 16 tag) = 60 bytes.
+    //  Unwrapped with the master key derived by RscKeyDeriver; `aad` binds it to its package/segment.
+    class RscKeyWrap
+    {
+    public:
+        static constexpr size_t RECORD_BYTES = crypto_aead_chacha20poly1305_ietf_NPUBBYTES + 32 + RscCipher::TAG_BYTES;
+
+        static std::vector<uint8_t> Wrap(const std::array<uint8_t, 32> &segmentKey,
+                                         const std::array<uint8_t, 32> &masterKey, std::span<const uint8_t> aad);
+        static bool Unwrap(std::span<const uint8_t> record, const std::array<uint8_t, 32> &masterKey,
+                           std::span<const uint8_t> aad, std::array<uint8_t, 32> &outSegmentKey);
+    };
+
+    class RscRandom
+    {
+    public:
+        static void Fill(void *dst, size_t n);
+        static uint32_t Uniform(uint32_t upperBound);
+    };
+
+    //  RscSigner, Ed25519 package signatures (SF_RSC_SIGNATURES). The secret key stays on the build machine,
+    //  only the 32-byte public key ships in the executable.
+    class RscSigner
+    {
+    public:
+        using PublicKey = std::array<uint8_t, crypto_sign_PUBLICKEYBYTES>;
+        using SecretKey = std::array<uint8_t, crypto_sign_SECRETKEYBYTES>;
+        using Signature = std::array<uint8_t, crypto_sign_BYTES>;
+
+        static void GenerateKeyPair(PublicKey &pk, SecretKey &sk);
+        static Signature Sign(std::span<const uint8_t> message, const SecretKey &sk);
+        static bool Verify(std::span<const uint8_t> message, const Signature &sig, const PublicKey &pk);
     };
 
 } // namespace SF::Engine

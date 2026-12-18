@@ -4,68 +4,54 @@
 #include <Gui/ImGui/UIRegistry.hpp>
 #include <Math/Transform.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
-#include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
+#include <Rendering/FrameGraph/FrameGraphImport.hpp>
+#include <Rendering/RHI/Renderpass/FullscreenPass.hpp>
 #include <Rendering/Visuals/Lighting/DeferredLightSFERenderpass.hpp>
 #include <Rendering/Visuals/Lighting/ForwardTransparentSFERenderpass.hpp>
-#include <Rendering/RHI/Renderpass/FullscreenPass.hpp>
-#include <Rendering/RenderSystem.hpp>
+#include <Rendering/Visuals/Sky/Atmosphere/LUT/AtmoLUTs.hpp>
 #include <Scene/Scene.hpp>
+
+#include <algorithm>
 #include <chrono>
+#include <functional>
+#include <span>
 #include <tracy/Tracy.hpp>
-
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wpragmas"
-#include <glm/gtc/matrix_transform.hpp>
-
-#pragma GCC diagnostic pop
 
 namespace SF::Engine
 {
     namespace
     {
-        // What a mesh is drawn with, highest priority first:
-        //   1. its MaterialAsset (Mesh::materialAsset): shared, edited in one place
-        //   2. the entity's own MeshMaterial component: a per-instance override
-        //   3. the material baked into the mesh by the importer
-        //   4. plain white
-        const MeshMaterial &ResolveMaterial(Mesh &mesh, Entity &owner)
+        // The atmosphere LUTs are process-wide images owned by AtmoLUTs, not by the graph. They are looked up on
+        // every resolve, so a graph that outlives AtmoLUTs::Shutdown() just sees an empty image.
+        template<typename Getter>
+        std::function<GraphImage()> ResolveLut(Getter getter)
         {
-            if (const auto asset = mesh.materialAsset.Get())
-                if (const MeshMaterial *runtime = asset->GetRuntime())
-                    return *runtime;
-
-            if (const auto *own = owner.GetComponent<MeshMaterial>())
-                return *own;
-
-            if (mesh.defaultMaterial)
-                return *mesh.defaultMaterial;
-
-            static const MeshMaterial fallback;
-            return fallback;
-        }
-
-        std::function<Texture()> ResolveColorAttachment(std::string name)
-        {
-            return [name = std::move(name)]
+            return [getter]
             {
-                auto *img =
-                        const_cast<Image2d *>(dynamic_cast<const Image2d *>(RenderSystem::Get()->GetAttachment(name)));
-                if (!img)
-                    return Texture{};
-                return Texture{img->GetImage(), img->GetView(), img->GetFormat(), VK_IMAGE_ASPECT_COLOR_BIT};
+                if (!AtmoLUTs::IsInitialized())
+                    return GraphImage{};
+                const Image *image = getter(AtmoLUTs::Get());
+                return image ? ToGraphImage(*image) : GraphImage{};
             };
         }
 
-        std::function<Texture()> ResolveDepthAttachment(std::string name)
+        // AtmosphereSFERenderpass bakes these every frame (it writes them, so the graph transitions them to
+        // storage and back); the reflection probe and the cloud passes read them. They are imported even when there
+        // is no atmosphere: the probe reads "skyview_lut" regardless.
+        void ImportAtmosphereLuts(FrameGraph &graph)
         {
-            return [name = std::move(name)]
-            {
-                auto *img = const_cast<ImageDepth *>(
-                        dynamic_cast<const ImageDepth *>(RenderSystem::Get()->GetAttachment(name)));
-                if (!img)
-                    return Texture{};
-                return Texture{img->GetImage(), img->GetView(), img->GetFormat(), VK_IMAGE_ASPECT_DEPTH_BIT};
-            };
+            graph.ImportImage("skyview_lut", ResolveLut([](const AtmoLUTs &l) -> const Image *
+                                                        { return l.GetSkyViewLUT()->GetTexture(); }));
+            graph.ImportImage(
+                    "aerial_color",
+                    ResolveLut([](const AtmoLUTs &l) -> const Image *
+                               { return l.GetAerialPerspectiveLUT()->GetAerialPerspectiveColorRGBTransR(); }));
+            graph.ImportImage("aerial_trans",
+                              ResolveLut([](const AtmoLUTs &l) -> const Image *
+                                         { return l.GetAerialPerspectiveLUT()->GetAerialPerspectiveTransGB(); }));
+            graph.ImportImage("aerial_range",
+                              ResolveLut([](const AtmoLUTs &l) -> const Image *
+                                         { return l.GetAerialPerspectiveLUT()->GetAerialPerspectiveRange(); }));
         }
     } // namespace
 
@@ -73,40 +59,20 @@ namespace SF::Engine
     {
         lightManager_ = std::make_unique<LightManager>();
 
+        FrameGraph &graph = GetFrameGraph();
 
-        clusterCull_ = AddSFERenderpass<ClusterCullSFERenderpass>(Pipeline::Stage{0, 0}, *lightManager_);
-        gbuffer_     = AddSFERenderpass<GBufferPass>(Pipeline::Stage{0, 0}, *lightManager_);
+        // Passes look images up by name when they are added, so everything imported has to exist first.
+        ImportAtmosphereLuts(graph);
 
-        // Stage 1, subpass 0 : Deferred lighting resolve -> hdr.
-        auto *deferredLight = AddSFERenderpass<DeferredLightSFERenderpass>(Pipeline::Stage{1, 0}, *lightManager_);
+        // ---- geometry + lighting
+        clusterCull_ = AddPass<ClusterCullSFERenderpass>("ClusterCull", *lightManager_);
+        gbuffer_     = AddPass<GBufferPass>("GBuffer", *lightManager_);
 
-        // Hi-Z pyramid for SSR's traversal. Stage{1,0} so its PreRender runs after the gbuffer
-        // renderpass (gbuf_depth readable) and before SSR's (Stage{1,1}).
-        hiz_ = AddSFERenderpass<HiZSFERenderpass>(Pipeline::Stage{1, 0});
+        auto *deferredLight = AddPass<DeferredLightSFERenderpass>("DeferredLight", *lightManager_);
+        hdr_                = deferredLight->Hdr();
 
-        // Environment probe (sky cubemap, GGX-prefiltered) for SSR misses / rough surfaces. Same
-        // stage as the atmosphere with a high order, so its PreRender runs after the atmosphere has
-        // baked the SkyView LUT and before SSR's (Stage{1,1}).
-        probe_ = AddSFERenderpass<ReflectionProbeSFERenderpass>(Pipeline::Stage{1, 0});
-
-        ssr_ = AddSFERenderpass<SSRSFERenderpass>(Pipeline::Stage{1, 1}, *lightManager_);
-        ssr_->SetHiZ(hiz_);
-        ssr_->SetReflectionProbe(probe_);
-
-        // Stage 1, subpass 2 : Transparent forward pass.
-        auto *forwardTransparent =
-                AddSFERenderpass<ForwardTransparentSFERenderpass>(Pipeline::Stage{1, 2}, *lightManager_);
-
-        auto *composite =
-                AddSFERenderpass<FullscreenPass>(Pipeline::Stage{2, 0}, "hdr", "Shaders/CompositeSampler.shader");
-
-        atmoController = std::make_unique<AtmosphereController>(
-                Pipeline::Stage{1, 0}, Pipeline::Stage{1, 0},
-                [this](const Pipeline::Stage &s, const AtmosphereParams &p)
-                { return AddSFERenderpass<AtmosphereSFERenderpass>(s, p); },
-                [this](const Pipeline::Stage &s, const std::shared_ptr<AtmosphereData> &p)
-                { return AddSFERenderpass<CloudSFERenderpass>(s, p); });
-
+        // ---- sky: after DeferredLight (it blends onto lit geometry) and before everything that has to see it in "hdr"
+        atmoController = std::make_unique<AtmosphereController>(*this);
         if (config_.enableAtmosphere)
         {
             const Vec3 earthPos = {0.0f, -config_.atmosphereParams.bottomRadius, 0.0f};
@@ -116,64 +82,57 @@ namespace SF::Engine
             // atmoController->Find("Earth")->clouds->SetEnabled(false);
         }
 
-        GetSFERenderpassManager()->RunInitCallbacks();
+        // ---- reflections. Each reads the previous one's images by name: HiZ and the probe before SSR, SSR before
+        // its composite.
+        hiz_   = AddPass<HiZSFERenderpass>("HiZ");
+        probe_ = AddPass<ReflectionProbeSFERenderpass>("ReflectionProbe");
+        ssr_   = AddPass<SSRSFERenderpass>("SSR");
+        AddPass<SSRCompositePass>("SSRComposite", *ssr_);
 
-        // Only the passes above that touch image resources genuinely shared across pass
-        // boundaries get registered; see the ClusterCullSFERenderpass comment above and the
-        // per-pass notes below for what's deliberately left out and why.
-        auto &graph = GetFrameGraph();
+        // ---- transparents. A pass can't sample the image it renders into, so they refract a copy of the opaque
+        // scene. The copy is unconditional: the graph has no way to ask whether the transparent pass has anything
+        // to draw this frame.
+        AddGraphPass("HdrCopy",
+                     [](PassBuilder &b)
+                     {
+                         const ResourceHandle hdr = b.Read(b.Get("hdr"), ResourceUsage::TransferSrc);
 
-        // restLayout = what RhiRenderStage::EndStage leaves each attachment in; async compute
-        // passes need it for queue ownership transfers.
-        constexpr auto kColorRest = VK_IMAGE_LAYOUT_SHADER_READ_ONLY_OPTIMAL;
-        constexpr auto kDepthRest = VK_IMAGE_LAYOUT_DEPTH_STENCIL_READ_ONLY_OPTIMAL;
-        const auto albedo = graph.ImportResource("gbuf_albedo", ResolveColorAttachment("gbuf_albedo"), {}, kColorRest);
-        const auto normal = graph.ImportResource("gbuf_normal", ResolveColorAttachment("gbuf_normal"), {}, kColorRest);
-        const auto pbr    = graph.ImportResource("gbuf_pbr", ResolveColorAttachment("gbuf_pbr"), {}, kColorRest);
-        const auto depth  = graph.ImportResource("gbuf_depth", ResolveDepthAttachment("gbuf_depth"), {}, kDepthRest);
-        const auto hdr    = graph.ImportResource("hdr", ResolveColorAttachment("hdr"), {}, kColorRest);
+                         GraphImageDesc desc;
+                         desc.format               = RHI::ImageFormat::RGBA16Float;
+                         const ResourceHandle copy = b.CreateImage("hdr_copy", desc, ResourceUsage::TransferDst);
 
-        auto &gbufferNode = graph.AddPass("GBuffer", *gbuffer_);
-        graph.Create(gbufferNode, albedo, ResourceUsage::ColorAttachment);
-        graph.Create(gbufferNode, normal, ResourceUsage::ColorAttachment);
-        graph.Create(gbufferNode, pbr, ResourceUsage::ColorAttachment);
-        graph.Create(gbufferNode, depth, ResourceUsage::DepthStencilAttachment);
+                         return [hdr, copy](PassContext &c)
+                         {
+                             const GraphImage src = c.Get(hdr);
+                             const GraphImage dst = c.Get(copy);
+                             if (!src || !dst)
+                                 return;
 
-        auto &deferredLightNode = graph.AddPass("DeferredLight", *deferredLight);
-        graph.Read(deferredLightNode, albedo, ResourceUsage::SampledTexture);
-        graph.Read(deferredLightNode, normal, ResourceUsage::SampledTexture);
-        graph.Read(deferredLightNode, pbr, ResourceUsage::SampledTexture);
-        graph.Read(deferredLightNode, depth, ResourceUsage::SampledTexture);
+                             RHI::ImageCopy region;
+                             region.extent = {std::min(src.width, dst.width), std::min(src.height, dst.height), 1};
+                             c.Cmd().CopyImage(src.image, dst.image, std::span(&region, 1));
+                         };
+                     });
+        AddPass<ForwardTransparentSFERenderpass>("ForwardTransparent", *lightManager_);
 
-        graph.Create(deferredLightNode, hdr, ResourceUsage::ColorAttachment);
+        // Init hooks may add passes that draw onto "hdr"; they land after the transparents and before the composite.
+        RunInitCallbacks();
 
-        if (auto *atmosphere = GetSFERenderpassManager()->Get<AtmosphereSFERenderpass>())
-        {
-            auto &atmosphereNode = graph.AddPass("Atmosphere", *atmosphere);
-            graph.Write(atmosphereNode, hdr, ResourceUsage::ColorAttachment);
-        }
-
-        auto &ssrNode = graph.AddPass("SSR", *ssr_);
-        graph.Write(ssrNode, hdr, ResourceUsage::ColorAttachment);
-
-        auto &forwardTransparentNode = graph.AddPass("ForwardTransparent", *forwardTransparent);
-        graph.Write(forwardTransparentNode, hdr, ResourceUsage::ColorAttachment);
-
-        auto &compositeNode = graph.AddPass("Composite", *composite);
-        graph.Read(compositeNode, hdr, ResourceUsage::SampledTexture);
-        // Writes the swapchain, which isn't modeled as a FrameGraph resource (its underlying
-        // VkImage changes identity every frame on acquire). MarkSideEffect keeps this pass,
-        // and by extension everything it transitively depends on, alive regardless.
-        graph.MarkSideEffect(compositeNode);
+        // ---- present
+        AddPass<FullscreenPass>("Composite", "hdr", "Shaders/CompositeSampler.shader");
+        AddPass<ImGuiSFERenderpass>("ImGui"); // after the composite: both write the backbuffer, in declaration order
 
         graph.Compile();
     }
 
-    Image2d *SceneRenderer::GetHdrColorTarget()
+    GraphImage SceneRenderer::GetHdrImage() const
     {
-        const auto *rs = RenderSystem::Get();
-        auto *hdr      = dynamic_cast<const Image2d *>(rs->GetAttachment("swapchain"));
-        return const_cast<Image2d *>(hdr);
+        return hdr_ == kInvalidResource ? GraphImage{} : GetFrameGraph().Resolve(hdr_);
+    }
+
+    GraphImage SceneRenderer::GetDepthImage() const
+    {
+        return gbuffer_ ? GetFrameGraph().Resolve(gbuffer_->Depth()) : GraphImage{};
     }
 
     void SceneRenderer::RenderScene(Scene *scene)
@@ -186,9 +145,9 @@ namespace SF::Engine
         {
             uiCallbackSet_ = true;
 
-            if (auto *imgui = GetSFERenderpassManager()->Get<ImGuiSFERenderpass>())
+            if (auto *imgui = GetPass<ImGuiSFERenderpass>())
             {
-                imgui->SetDrawCallback([this, scene]() { UIRegistry::Get().DrawAll(); });
+                imgui->SetDrawCallback([] { UIRegistry::Get().DrawAll(); });
             }
         }
 
@@ -200,7 +159,7 @@ namespace SF::Engine
         auto *wnd = WindowManager::Get()->GetWindow(0);
         auto &io  = ImGui::GetIO();
 
-        CameraController *cameraController = scene->GetCamera();
+        CameraController *cameraController = scene->GetCameraController();
         cameraController->SetFrameInput(wnd, io.WantCaptureMouse, io.WantCaptureKeyboard);
         {
             ZoneScopedN("CameraController::Update");
@@ -208,12 +167,18 @@ namespace SF::Engine
         }
         Camera *cam = cameraController->GetActive();
 
-        float aspect    = wnd ? wnd->GetAspectRatio() : 1.0f;
-        Vec2 screenSize = wnd ? Vec2(wnd->GetSize().x, wnd->GetSize().y) : Vec2(800.0f, 600.0f);
+        // The size the frame is actually rendered at: RenderSystem feeds the graph the real swapchain extent every
+        // frame (it can differ from the window size, e.g. HiDPI clamping), so the camera and shaders use that.
+        const UVec2 viewExtent = GetFrameGraph().GetViewExtent();
+        const bool haveView    = viewExtent.x != 0 && viewExtent.y != 0;
+
+        const Vec2 screenSize = haveView ? Vec2(static_cast<float>(viewExtent.x), static_cast<float>(viewExtent.y))
+                                : wnd    ? Vec2(wnd->GetSize().x, wnd->GetSize().y)
+                                         : Vec2(800.0f, 600.0f);
+        const float aspect    = haveView ? screenSize.x / screenSize.y : (wnd ? wnd->GetAspectRatio() : 1.0f);
 
         auto curW = static_cast<uint32_t>(screenSize.x);
         auto curH = static_cast<uint32_t>(screenSize.y);
-        GetFrameGraph().SetViewExtent(UVec2(curW, curH)); // sizes/reallocates view-relative transients
         if ((curW != lastScreenW_ || curH != lastScreenH_) && clusterCull_)
         {
             clusterCull_->MarkDirty();
@@ -277,12 +242,12 @@ namespace SF::Engine
             lightManager_->Upload(fd);
         }
 
-        // Reflection probe: capture the sky from the atmosphere when one exists (it is created and
-        // destroyed at runtime by the controller, so look it up every frame); otherwise it falls
-        // back to the same analytic sky/ground SSR/deferred ambient use.
+        // Reflection probe: capture the sky from the atmosphere when one exists (planets are added and removed at
+        // runtime by the controller, so look it up every frame); otherwise it falls back to the same analytic
+        // sky/ground SSR/deferred ambient use.
         if (probe_)
         {
-            probe_->SetAtmosphere(GetSFERenderpassManager()->Get<AtmosphereSFERenderpass>());
+            probe_->SetAtmosphere(atmoController ? atmoController->Primary() : nullptr);
             if (ssr_)
                 probe_->SetAnalyticSky(ssr_->ambientSkyColor, ssr_->ambientIntensity, ssr_->ambientGroundColor);
         }
@@ -296,11 +261,16 @@ namespace SF::Engine
             for (Mesh *mesh: meshes)
             {
                 Entity *owner = mesh->GetOwner();
-                if (!mesh->gpu || !Scene::IsEntityLive(owner))
+                if (!mesh->model.Get() || !Scene::IsEntityLive(owner))
                     continue;
 
-                gbuffer_->Submit(mesh->gpu, ResolveMaterial(*mesh, *owner),
-                                 owner->GetComponent<Transform>()->ToWorldMatrix());
+                const auto worldMatrix = owner->GetComponent<Transform>()->ToWorldMatrix();
+                const auto *model      = mesh->model.Get().get();
+
+                for (const auto &[node, material]: std::views::zip(model->nodes, mesh->materialAssets))
+                {
+                    gbuffer_->Submit(*node.model, *material.Get(), worldMatrix);
+                }
             }
         }
 

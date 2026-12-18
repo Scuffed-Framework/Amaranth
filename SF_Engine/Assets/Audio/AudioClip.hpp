@@ -2,8 +2,8 @@
 
 #include <EntityComponentSystem/Component.hpp>
 #include <EntityComponentSystem/Entity.hpp>
+#include <Math/Math.hpp>
 #include <Math/Transform.hpp>
-#include <Math/Vector.hpp>
 #include <memory>
 #include "Audio.hpp"
 #include "SoundBuffer.hpp"
@@ -90,9 +90,9 @@ namespace SF::Engine
         {
             Component::Serialize(node);
             auto clip = node.AddChild("Audioclip");
-            SerializeVec3(clip, "position", position);
-            SerializeVec3(clip, "direction", direction);
-            SerializeVec3(clip, "velocity", velocity);
+            SerializeVec(clip, "position", position);
+            SerializeVec(clip, "direction", direction);
+            SerializeVec(clip, "velocity", velocity);
             clip.SetAttribute("gain", gain);
             clip.SetAttribute("pitch", pitch);
         }
@@ -101,9 +101,9 @@ namespace SF::Engine
         {
             Component::Deserialize(node);
             const auto clip = node.GetChild("Audioclip");
-            DeserializeVec3(clip, "position", position);
-            DeserializeVec3(clip, "direction", direction);
-            DeserializeVec3(clip, "velocity", velocity);
+            DeserializeVec(clip, "position", position);
+            DeserializeVec(clip, "direction", direction);
+            DeserializeVec(clip, "velocity", velocity);
             clip.GetAttribute("gain", gain);
             clip.GetAttribute("pitch", pitch);
         }

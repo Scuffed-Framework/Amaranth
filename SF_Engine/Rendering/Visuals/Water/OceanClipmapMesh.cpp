@@ -1,5 +1,5 @@
 #include "OceanClipmapMesh.hpp"
-#include <Rendering/Visuals/Mesh/Vertex.hpp> // SF::Engine::PatchVertex
+#include <Rendering/Visuals/Mesh/Vertex.hpp>
 #include <cmath>
 #include <cstring>
 
@@ -35,7 +35,7 @@ namespace SF::Engine
         // Hole spans the central holeFrac fraction of the grid (in patch
         // units), centered. holeFrac = innerHole / extent.
         const float holeFrac       = (ring.extent > 0.0f) ? (ring.innerHole / ring.extent) : 0.0f;
-        const uint32_t holePatches = static_cast<uint32_t>(std::round(holeFrac * static_cast<float>(n)));
+        const auto holePatches = static_cast<uint32_t>(std::round(holeFrac * static_cast<float>(n)));
         const uint32_t holeStart   = (n - holePatches) / 2;
         const uint32_t holeEnd     = holeStart + holePatches; // [holeStart, holeEnd) excluded
 
@@ -66,15 +66,13 @@ namespace SF::Engine
         ring.indexCount  = static_cast<uint32_t>(indices.size());
         ring.vertexCount = gridW * gridW;
 
-        ring.indexBuffer = std::make_unique<Buffer>(
-                sizeof(uint32_t) * indices.size(), VK_BUFFER_USAGE_INDEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, std::as_bytes(std::span(indices)));
+        ring.indexBuffer = std::make_unique<Buffer>(sizeof(uint32_t) * indices.size(), RHI::BufferUsageFlags::Index,
+                                                    RHI::MemoryUsage::DeviceLocal, std::as_bytes(std::span(indices)));
 
         // Allocate vertex buffer (filled by RegenerateAt before first draw).
-        std::vector<PatchVertex> vertices(ring.vertexCount);
-        ring.vertexBuffer = std::make_unique<Buffer>(
-                sizeof(PatchVertex) * vertices.size(), VK_BUFFER_USAGE_VERTEX_BUFFER_BIT, VMA_MEMORY_USAGE_AUTO,
-                VMA_ALLOCATION_CREATE_HOST_ACCESS_SEQUENTIAL_WRITE_BIT, std::as_bytes(std::span(vertices)));
+        std::vector<Vertex> vertices(ring.vertexCount);
+        ring.vertexBuffer = std::make_unique<Buffer>(sizeof(Vertex) * vertices.size(), RHI::BufferUsageFlags::Vertex,
+                                                     RHI::MemoryUsage::DeviceLocal, std::as_bytes(std::span(vertices)));
     }
 
     void OceanClipmapMesh::writeRingVertices(uint32_t ringIndex, const Vec3 &origin, const Vec3 &tangentU,
@@ -89,7 +87,7 @@ namespace SF::Engine
         const float step   = extent / static_cast<float>(n);
         const float invN   = 1.0f / static_cast<float>(n);
 
-        std::vector<PatchVertex> vertices(ring.vertexCount);
+        std::vector<Vertex> vertices(ring.vertexCount);
 
         for (uint32_t row = 0; row < gridW; ++row)
         {
@@ -102,16 +100,16 @@ namespace SF::Engine
                 const Vec3 dir       = normalize(flatPos - planetCenter);
                 const Vec3 spherePos = planetCenter + dir * planetRadius;
 
-                PatchVertex &v = vertices[row * gridW + col];
-                v.position     = spherePos;
-                v.uv           = Vec2(static_cast<float>(col) * invN, static_cast<float>(row) * invN);
-                v.normal       = dir;
+                Vertex &v  = vertices[row * gridW + col];
+                v.position = spherePos;
+                v.texCoord = Vec3(static_cast<float>(col) * invN, static_cast<float>(row) * invN, 0);
+                v.normal   = dir;
             }
         }
 
         void *mapped = nullptr;
         ring.vertexBuffer->MapMemory(&mapped);
-        std::memcpy(mapped, vertices.data(), sizeof(PatchVertex) * vertices.size());
+        std::memcpy(mapped, vertices.data(), sizeof(Vertex) * vertices.size());
         ring.vertexBuffer->FlushMemory();
         ring.vertexBuffer->UnmapMemory();
     }
@@ -135,15 +133,15 @@ namespace SF::Engine
             writeRingVertices(i, surfacePoint, tangentU, tangentV, planetCenter, planetRadius);
     }
 
-    void OceanClipmapMesh::Draw(const CommandBuffer &cmd) const
+    void OceanClipmapMesh::Draw(RHI::CommandList &cmd) const
     {
         for (const Ring &ring: rings_)
         {
-            VkBuffer vb      = ring.vertexBuffer->GetBuffer();
-            VkDeviceSize off = 0;
-            vkCmdBindVertexBuffers(cmd, 0, 1, &vb, &off);
-            vkCmdBindIndexBuffer(cmd, ring.indexBuffer->GetBuffer(), 0, VK_INDEX_TYPE_UINT32);
-            vkCmdDrawIndexed(cmd, ring.indexCount, 1, 0, 0, 0);
+            RHI::RhiBuffer vb = ring.vertexBuffer->GetBuffer();
+            uint64_t off      = 0;
+            cmd.BindVertexBuffers(0, std::span{&vb, 1}, std::span{&off, 1});
+            cmd.BindIndexBuffer(ring.indexBuffer->GetBuffer(), 0, RHI::IndexType::U32);
+            cmd.DrawIndexed(ring.indexCount, 1, 0, 0, 0);
         }
     }
-}
+} // namespace SF::Engine

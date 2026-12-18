@@ -1,6 +1,7 @@
 #pragma once
 #include <type_traits>
 #include <vector>
+#include "UndefineStupidMacros.hpp"
 
 #ifdef STD
     #undef STD
@@ -70,7 +71,6 @@
 #else
     #define PAUSE() ((void) 0)
 #endif
-#define CPU_RELAX() PAUSE()
 
 #if defined(_WIN32) || defined(__CYGWIN__)
     #define NO_MANGLE extern "C"
@@ -82,6 +82,6 @@
 
 namespace SF::Engine
 {
-    inline constexpr STD string EngineCVarNamespace       = "SFE";
+    inline constexpr STD string EngineCVarNamespace       = "AM";
     inline constexpr STD string RenderSystemCVarNamespace = "RS";
 } // namespace SF::Engine

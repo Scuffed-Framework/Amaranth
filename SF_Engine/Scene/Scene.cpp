@@ -1,15 +1,13 @@
 #include "Scene.hpp"
-#include <Gui/ImGui/ImGuiSFERenderpass.hpp>
+#include <Assets/Audio/AudioAsset.hpp>
+#include <Assets/Audio/AudioClip.hpp>
+#include <Assets/Bitmaps/Bitmap.hpp>
+#include <Math/Math.hpp>
 #include <Platform/Windowing/WindowManager.hpp>
-#include <Rendering/FrameGraph/Stage.hpp>
+#include <Rendering/RenderSystem.hpp>
 #include <Rendering/Visuals/Lighting/LightingTypes.hpp>
-#include <Rendering/Visuals/Mesh/MeshFactory.hpp>
-#include <Rendering/Renderer.hpp>
-#include <Rendering/Visuals/Sky/Atmosphere/AtmosphereSFERenderpass.hpp>
+#include <Scene/SceneManager.hpp>
 
-#include <Rendering/FrameGraph/EngineRenderpassManager.hpp>
-
-#include <Math/BasicMath.hpp>
 #include <algorithm>
 #include <chrono>
 #include <filesystem>
@@ -17,15 +15,6 @@
 #include <ranges>
 #include <string>
 
-#include <Assets/Audio/AudioAsset.hpp>
-#include <Assets/Audio/AudioClip.hpp>
-#include <Assets/Bitmaps/Bitmap.hpp>
-#include <Assets/Models/MeshAsset.hpp>
-#include <Rendering/RenderSystem.hpp>
-
-#include <Gui/ImGui/UIRegistry.hpp>
-#include <Scene/SceneManager.hpp>
-#include <cstring>
 #include <tracy/Tracy.hpp>
 #include <typeinfo>
 #include <utility>
@@ -126,9 +115,8 @@ namespace SF::Engine
         }
     } // namespace
 
-    Scene::Scene(std::unique_ptr<CameraController> &&cameraController, std::string name, const SceneRendererConfig &cfg,
-                 bool populateDefaults) :
-        rendererCfg_(cfg), cameraController_(std::move(cameraController)), name(std::move(name))
+    Scene::Scene(std::string name, const SceneRendererConfig &cfg, bool populateDefaults) :
+        rendererCfg_(cfg), cameraController_(&CameraController::Get()), name(std::move(name))
     {
         if (populateDefaults)
             PopulateDefaults();
@@ -138,17 +126,17 @@ namespace SF::Engine
 
     void Scene::ResolveMesh(Mesh &mesh)
     {
-        if (mesh.gpu)
+        if (mesh.model.Get())
             return;
 
         const std::string owner = mesh.GetOwner() ? mesh.GetOwner()->GetName() : std::string("<detached>");
 
         // Imported mesh: asset UUID + node index.
-        if (!mesh.ID.IsNull() && mesh.assetNode >= 0)
+        if (!mesh.ID.IsNull())
         {
-            auto *assets = AssetController::Get();
-            auto asset   = assets ? ::SF::Reflection::rtti_pointer_cast<MeshAsset>(assets->FindByUUID(mesh.ID))
-                                  : std::shared_ptr<MeshAsset>{};
+            const auto *assets = AssetController::Get();
+            const auto asset   = assets ? ::SF::Reflection::rtti_pointer_cast<Model>(assets->FindByUUID(mesh.ID))
+                                        : std::shared_ptr<Model>{};
             if (!asset)
             {
                 Log::Warning("Scene: '{}' references mesh asset {} which is not in the project.", owner,
@@ -160,15 +148,6 @@ namespace SF::Engine
                 Log::Warning("Scene: '{}': mesh asset '{}' failed to load.", owner, asset->name);
                 return;
             }
-
-            const auto *node = asset->GetNode(mesh.assetNode);
-            if (!node || !node->mesh)
-            {
-                Log::Warning("Scene: '{}': mesh asset '{}' has no mesh at node {}.", owner, asset->name,
-                             mesh.assetNode);
-                return;
-            }
-            mesh.gpu = node->mesh;
             return;
         }
 
@@ -177,12 +156,8 @@ namespace SF::Engine
             return;
 
         const std::string &src = *mesh.sourcePath;
-        if (src == "__cube__")
-            mesh.gpu = MeshFactory::CreateCube();
-        else if (src == "__sphere__")
-            mesh.gpu = MeshFactory::CreateSphere();
-        else if (src == "__quad__")
-            mesh.gpu = MeshFactory::CreateQuad();
+        if (const Model *model = BuiltinModelRegistry::Find(src))
+            mesh.model = *model;
         else
             Log::Warning("Scene: '{}' uses unknown builtin mesh '{}'.", owner, src);
     }
@@ -205,7 +180,7 @@ namespace SF::Engine
 
         Entity *root = nullptr;
 
-        if (auto model = ::SF::Reflection::rtti_pointer_cast<MeshAsset>(asset))
+        if (auto model = ::SF::Reflection::rtti_pointer_cast<Model>(asset))
         {
             if (model->nodes.empty())
             {
@@ -227,34 +202,25 @@ namespace SF::Engine
                 t->rotation = node.rotation;
                 t->scale    = node.scale;
 
-                if (node.mesh)
+                if (node.model)
                 {
-                    auto *mesh            = e->AddComponent<Mesh>();
-                    mesh->ID              = model->uuid;
-                    mesh->assetNode       = static_cast<int32_t>(i);
-                    mesh->gpu             = node.mesh; // already uploaded, nothing left to resolve
-                    mesh->defaultMaterial = node.mesh->defaultMaterial;
-
-                    // Per-instance material, starting from the mesh's imported one. A MaterialAsset assigned
-                    // to Mesh::materialAsset later takes priority over it.
-                    if (node.mesh->defaultMaterial)
-                        e->AddComponent<MeshMaterial>(*node.mesh->defaultMaterial);
-                    else
-                        e->AddComponent<MeshMaterial>();
+                    auto *mesh = e->AddComponent<Mesh>(model.get());
+                    mesh->ID   = model->uuid;
+                    e->AddComponent<MeshMaterial>();
                 }
                 created[i] = e;
             }
 
             // Rest the model's lowest point on `position` rather than burying its pivot in the ground.
             root = created.front();
-            root->GetComponent<Transform>()->position += position - Vec3(0.0f, model->boundsMin.y, 0.0f);
-        } else if (auto image = ::SF::Reflection::rtti_pointer_cast<ImageAsset<Image2d>>(asset))
+            root->GetComponent<Transform>()->position += position - Vec3(0.0f, model->minExtents.y, 0.0f);
+        } else if (auto image = ::SF::Reflection::rtti_pointer_cast<Bitmap>(asset))
         {
             const auto extent  = image->texture->GetExtent();
             const float aspect = extent.y > 0 ? static_cast<float>(extent.x) / static_cast<float>(extent.y) : 1.0f;
 
-            root                                       = AddBuiltinMesh(image->name, "__quad__", parent);
-            root->GetComponent<MeshMaterial>()->albedo = image->texture;
+            root                                                = AddBuiltinMesh(image->name, "__quad__", parent);
+            root->GetComponent<MeshMaterial>()->albedo->texture = image->texture;
 
             auto *t     = root->GetComponent<Transform>();
             t->position = position + Vec3(0.0f, 0.5f, 0.0f);
@@ -341,12 +307,10 @@ namespace SF::Engine
 
         auto ownedRenderer = std::make_unique<SceneRenderer>(cfg);
         sceneRenderer_     = ownedRenderer.get(); // only assigned once ownership is guaranteed below
-        ImGuiSFERenderpass::SetTargetStage(Pipeline::Stage{2, 0});
 
+        // RenderSystem::Update() calls Start() on the first frame: it has to tell the frame graph the backbuffer
+        // format and view extent first, because pass pipelines are built from them.
         rs->SetRenderer(std::move(ownedRenderer));
-        rs->ResetRenderStages();
-        rs->GetRenderer()->Start();
-        rs->GetRenderer()->SetStarted(true);
 
         ResolveMeshes();
         SyncLights();
@@ -602,11 +566,6 @@ namespace SF::Engine
     Entity *Scene::GetEntity(const EntityId &id) { return entities.FindById(id); } // doesnt like const
     Entity *Scene::CreateEntity() { return entities.CreateEntity(); }
     std::vector<Entity *> Scene::QueryAllEntities() const { return entities.QueryAll(); }
-
-    const ImageDepth *Scene::GetDepthTexture()
-    {
-        return dynamic_cast<const ImageDepth *>(RenderSystem::Get()->GetAttachment("gbuf_depth"));
-    }
 
     Scene::~Scene()
     {
