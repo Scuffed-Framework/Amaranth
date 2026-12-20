@@ -17,6 +17,8 @@
 #include <sstream>
 #include <volk.h>
 
+#include <LowLevel/FileSystem/File.hpp>
+
 namespace Amaranth::Shaders
 {
     static SlangStage ToSlangStage(ShaderStage stage)
@@ -236,6 +238,17 @@ namespace Amaranth::Shaders
             std::filesystem::path p(pathOrName);
             return p.has_stem() ? p.stem().string() : pathOrName;
         }
+
+        // Infer language from the real extension unless a #pragma already overrode it.
+        void ApplyExtensionLanguage(ParsedShader &shader, const std::string &path)
+        {
+            const std::string ext = std::filesystem::path(path).extension().string();
+            if (ext == ".slang" || ext == ".shader" || ext == ".si")
+                shader.language = ShaderLanguage::SLANG;
+            else if (ext == ".hlsl")
+                shader.language = ShaderLanguage::HLSL;
+            // else leave as GLSL default
+        }
     } // namespace
 
     // ShaderParser
@@ -263,14 +276,27 @@ namespace Amaranth::Shaders
         if (result)
         {
             result->filepath = filepath;
+            ApplyExtensionLanguage(*result, filepath);
+        }
+        return result;
+    }
 
-            // Infer language from real extension unless a #pragma already overrode it.
-            std::string ext = std::filesystem::path(filepath).extension().string();
-            if (ext == ".slang" || ext == ".shader" || ext == ".si")
-                result->language = ShaderLanguage::SLANG;
-            else if (ext == ".hlsl")
-                result->language = ShaderLanguage::HLSL;
-            // else leave as GLSL default
+    std::optional<ParsedShader> ShaderParser::parseAsset(std::string_view assetPath)
+    {
+        File file          = File::OpenAsset(assetPath);
+        const std::string text = file.ReadAllText();
+        if (text.empty())
+        {
+            setError("Failed to load shader asset (missing, or empty): " + std::string(assetPath));
+            return std::nullopt;
+        }
+
+        const std::string path(assetPath);
+        auto result = parseSource(text, path);
+        if (result)
+        {
+            result->filepath = path;
+            ApplyExtensionLanguage(*result, path);
         }
         return result;
     }

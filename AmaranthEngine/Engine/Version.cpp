@@ -4,6 +4,6 @@
 namespace Amaranth {
 const uint16_t Engine_VERSION_MAJOR = 2026;
 const uint8_t Engine_VERSION_MINOR = 12;
-const uint16_t Engine_VERSION_PATCH = 122;
-const std::string_view Engine_VERSION = "2026.12.122";
+const uint16_t Engine_VERSION_PATCH = 132;
+const std::string_view Engine_VERSION = "2026.12.132";
 } // namespace Amaranth

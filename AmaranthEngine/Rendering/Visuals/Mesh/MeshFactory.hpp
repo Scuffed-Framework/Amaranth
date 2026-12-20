@@ -5,6 +5,10 @@
 
 namespace Amaranth::MeshFactory
 {
+    /** @brief Creates the builtin primitives (__cube__, __sphere__, __quad__) and registers them as assets. Needs the
+     *  GPU device and the AssetController; call once after both are initialized. Idempotent. */
+    void RegisterBuiltins();
+
     /** @brief Unit cube (1x1x1, centred at origin). 24 vertices, per-face normals. */
     inline Model CreateCube()
     {

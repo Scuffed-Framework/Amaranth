@@ -1,4 +1,6 @@
 #include "Engine.hpp"
+#include <Assets/ResourceFiles/ArpBoot.hpp>
+#include <Rendering/Visuals/Mesh/MeshFactory.hpp>
 #include <Configuration/Default/DefaultScene.hpp>
 #include <Engine/Project/Project.hpp>
 #include <GameScript/ScriptEngine.hpp>
@@ -24,6 +26,10 @@ namespace Amaranth
         Instance = this;
         Log::Init(GetDateTime("Logs/%Y%m%d%H%M%S.txt"));
 
+        // ARP boot comes first: modules (BuildSystem, AssetController, ...) read assets while they initialize.
+        // Stays null on a dev run without a manifest; File::OpenAsset then falls back to loose files.
+        resourceSystem = ArpMountPackagedBuild(GetExecutablePath().parent_path());
+
         // Create modules from registry
         for (auto it = Module::Registry().begin(); it != Module::Registry().end(); ++it)
             CreateModule(it, moduleFilter);
@@ -34,6 +40,11 @@ namespace Amaranth
             rs->PostInit();
 
         InitializeStage(ModuleStartupStage::OnEngineInit);
+
+        // Builtin primitives are assets: they need the GPU device (RenderSystem) and the AssetController, so this is
+        // the first point they can exist. Nothing else may touch BuiltinModelRegistry before this.
+        if (RenderSystem::Get() && AssetController::Get())
+            MeshFactory::RegisterBuiltins();
 
         // Nothing game-specific happens here anymore: no GameInstance, no startup scene.
         // The application attaches afterward and decides (see LoadStartupScene).
@@ -63,6 +74,7 @@ namespace Amaranth
         }
 
         Log::Shutdown();
+        File::SetResourceSystem(nullptr); // before the member ResourceSystem goes away
         Instance = nullptr;
     }
 

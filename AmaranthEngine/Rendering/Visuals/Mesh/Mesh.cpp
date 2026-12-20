@@ -1,16 +1,16 @@
 #include "Mesh.hpp"
-#include <Assets/AssetPipeline.hpp>
-#include <Rendering/RHI/Memory/Buffer.hpp>
 
-#include "Rendering/RenderSystem.hpp"
+#include <Rendering/RenderSystem.hpp>
 
 namespace Amaranth
 {
     Mesh::Mesh(Model *model)
     {
-        if (model == nullptr)
-            model = BuiltinModelRegistry::Find("__cube__");
-        this->model = *model;
+        // nullptr = "a builtin": Scene::ResolveMesh() binds it from `sourcePath` once the renderer has registered the
+        // builtin models. They don't exist yet while the startup scene is being constructed, so don't touch the
+        // registry here.
+        if (model != nullptr)
+            this->model = *model;
 
         ID = UUID::Generate();
     }

@@ -1,5 +1,6 @@
 #pragma once
 #include <Assets/Bitmaps/SVG/BitmapSvg.hpp>
+#include <Engine/Log/Log.hpp>
 #include <Rendering/RHI/Images/Image.hpp>
 
 #include <cstdint>
@@ -144,11 +145,14 @@ namespace Amaranth
         }
 
         // Rasterizes the SVG at size x size (default 256) and uploads it as an Image2d.
+        // UI icons are authored in sRGB hex and drawn by ImGui straight into a UNORM target, so they are sampled raw.
         inline std::shared_ptr<Image2d> Construct(const std::string &svg, uint32_t size = 256)
         {
-            auto bitmap = std::make_unique<Bitmap>();
+            auto bitmap  = std::make_unique<Bitmap>();
+            bitmap->srgb = false;
             BitmapSvg::LoadFromMemory(*bitmap, svg, {size, size});
-            bitmap->EnsureLoaded();
+            if (!bitmap->EnsureLoaded())
+                Log::Error("EmbeddedIcons: failed to create a texture for an {0}x{0} icon", size);
             return std::static_pointer_cast<Image2d>(bitmap->texture);
         }
 

@@ -3,6 +3,7 @@
 #include <fcntl.h>
 #include <sys/stat.h>
 #include <system_error>
+#include <sstream>
 #include <unistd.h>
 #include <utility>
 
@@ -110,6 +111,10 @@ namespace Amaranth
 
     std::string File::ReadAllText()
     {
+        // ARP-backed file: the bytes are already in memory, there is no stream to read.
+        if (m_fromRsc)
+            return std::string(m_memory.begin(), m_memory.end());
+
         if (!m_isOpen && !Open(FileMode::Read))
         {
             return "";
@@ -129,6 +134,14 @@ namespace Amaranth
     {
         std::vector<std::string> lines;
         std::string line;
+
+        if (m_fromRsc)
+        {
+            std::istringstream ss(std::string(m_memory.begin(), m_memory.end()));
+            while (std::getline(ss, line))
+                lines.push_back(line);
+            return lines;
+        }
 
         if (!m_isOpen && !Open(FileMode::Read))
         {

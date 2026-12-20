@@ -4,6 +4,7 @@
 #include <fstream>
 
 #include <Engine/Log/Log.hpp>
+#include <Rendering/RHI/Shaders/Parser/Parser.hpp>
 
 namespace Amaranth
 {
@@ -62,6 +63,89 @@ namespace Amaranth
     } // namespace
 
     Shader::Shader(const char *debugName) : debugName_(debugName ? debugName : "") {}
+
+    namespace
+    {
+        std::shared_ptr<Shader> FailLoad(std::string message, std::string *error)
+        {
+            Log::Error("{}", message);
+            if (error)
+                *error = std::move(message);
+            return nullptr;
+        }
+    } // namespace
+
+    std::shared_ptr<Shader> Shader::CreateGraphicsFromAsset(std::string_view assetPath,
+                                                            const std::vector<Define> &defines, std::string *error)
+    {
+        const std::string path(assetPath);
+
+        Shaders::ShaderParser parser;
+        const auto parsed = parser.parseAsset(path);
+        if (!parsed)
+            return FailLoad("Failed to load shader '" + path + "': " + parser.getLastError(), error);
+
+        auto compiled = parser.compileAll(*parsed, defines);
+        if (!compiled)
+            return FailLoad("Failed to compile shader '" + path + "': " + parser.getLastError(), error);
+
+        // Which optional stages exist (tessellation, geometry, ...) is derived from the file, not from flags the
+        // caller has to keep in sync.
+        std::vector<StageBinary> stageList;
+        for (auto &c: *compiled)
+        {
+            if (c.stage == Shaders::ShaderStage::Compute)
+                continue; // compute entries in the same file aren't consumed by a graphics pipeline
+
+            const RHI::ShaderStage stage = Shaders::toRhiStage(c.stage);
+            auto existing = std::ranges::find_if(stageList, [stage](const StageBinary &s) { return s.stage == stage; });
+            if (existing != stageList.end())
+            {
+                Log::Warning("Shader '{}' defines more than one {} entry point; using the last one", path,
+                             Shaders::stageToString(c.stage));
+                existing->spirv = std::move(c.spirv);
+            } else
+            {
+                stageList.push_back({.stage = stage, .spirv = std::move(c.spirv)});
+            }
+        }
+
+        const auto has = [&](RHI::ShaderStage s)
+        { return std::ranges::any_of(stageList, [s](const StageBinary &b) { return b.stage == s; }); };
+
+        if (!has(RHI::ShaderStage::Vertex) || !has(RHI::ShaderStage::Fragment))
+            return FailLoad("Graphics shader '" + path + "' requires both vertex and fragment entry points", error);
+        if (has(RHI::ShaderStage::TessControl) != has(RHI::ShaderStage::TessEval))
+            return FailLoad("Shader '" + path + "': tessellation requires both control and evaluation stages", error);
+
+        const std::string name = std::filesystem::path(path).filename().string();
+        auto shader            = CreateFromStages(stageList, name.c_str());
+        if (!shader)
+            return FailLoad("Failed to create RHI shader modules for '" + path + "'", error);
+        return shader;
+    }
+
+    std::shared_ptr<Shader> Shader::CreateComputeFromAsset(std::string_view assetPath,
+                                                           const std::vector<Define> &defines,
+                                                           const std::string &entry, std::string *error)
+    {
+        const std::string path(assetPath);
+
+        Shaders::ShaderParser parser;
+        const auto parsed = parser.parseAsset(path);
+        if (!parsed)
+            return FailLoad("Failed to load compute shader '" + path + "': " + parser.getLastError(), error);
+
+        const auto compiled = parser.compile(*parsed, Shaders::ShaderStage::Compute, defines, entry);
+        if (!compiled)
+            return FailLoad("Failed to compile compute shader '" + path + "': " + parser.getLastError(), error);
+
+        const std::string name = std::filesystem::path(path).filename().string();
+        auto shader            = CreateComputeFromSPIRV(compiled->spirv, name.c_str());
+        if (!shader)
+            return FailLoad("Failed to create RHI compute shader for '" + path + "'", error);
+        return shader;
+    }
 
     Shader::~Shader() { Cleanup(); }
 

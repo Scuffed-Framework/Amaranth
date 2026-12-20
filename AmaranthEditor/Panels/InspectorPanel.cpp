@@ -128,7 +128,7 @@ namespace Amaranth
                 // Never let a component vanish from the inspector just because it has no Reflect().
                 std::string label(component->GetTypeName());
                 if (label.empty())
-                    label = ::Amaranth::Reflection::Detail::Demangle(type.name());
+                    label = Reflection::Detail::Demangle(type.name());
                 ImGui::TextDisabled("%s  (no reflected fields)", label.c_str());
             }
 

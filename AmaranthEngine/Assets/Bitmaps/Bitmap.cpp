@@ -559,17 +559,21 @@ namespace Amaranth
         if (texture)
             return true;
 
-        if (assetPath.empty() || !std::filesystem::exists(assetPath))
+        // Source-backed assets need their file; procedural ones (embedded SVG icons, generated maps) already carry
+        // their pixels in `data` and have no assetPath. This used to bail out on an empty assetPath, so every
+        // in-memory Bitmap came back with a null texture (all the editor icons).
+        if (!data && (assetPath.empty() || !std::filesystem::exists(assetPath)))
             return false;
 
         const bool hdr                = this->IsFloat();
         const RHI::ImageFormat fmt    = hdr ? RHI::ImageFormat::RGBA16Float
                                             : (srgb ? RHI::ImageFormat::RGBA8Srgb : RHI::ImageFormat::RGBA8Unorm);
-        const RHI::ImageFormat wanted = hdr ? RHI::ImageFormat::RGBA16Float : RHI::ImageFormat::RGBA8Srgb;
+        const RHI::ImageFormat wanted = fmt; // was hard-coded to RGBA8Srgb, which ignored `srgb = false`
         if (this->GetFormat() != wanted)
             SetFormat(wanted); // TODO: is this illegal?
 
-        filename = assetPath;
+        if (!assetPath.empty())
+            filename = assetPath;
         switch (imageType)
         {
             using enum RHI::ImageType;
@@ -580,7 +584,7 @@ namespace Amaranth
                                               true, generateMips);
                 break;
             case Image2D:
-                texture = detail::MakeImage1d(*this, fmt, RHI::ImageLayout::ShaderReadOnly,
+                texture = detail::MakeImage2d(*this, fmt, RHI::ImageLayout::ShaderReadOnly,
                                               RHI::ImageUsageFlags::Sampled | RHI::ImageUsageFlags::TransferDst,
                                               RHI::ImageFilter::Linear, RHI::SamplerAddressMode::Repeat, 1, size.z,
                                               true, generateMips);
@@ -596,6 +600,6 @@ namespace Amaranth
                 break;
             }
         }
-        return false;
+        return texture != nullptr;
     }
 } // namespace Amaranth

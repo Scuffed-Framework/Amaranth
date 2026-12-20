@@ -24,7 +24,7 @@ namespace Amaranth
     class Transform;
     class EntityRegistry;
 
-    class Entity
+    class Entity : public Serializable
     {
     public:
         /**
@@ -267,6 +267,14 @@ namespace Amaranth
             return false;
         }
 
+        [[nodiscard]] Component *FindComponentByTypeName(std::string_view typeName)
+        {
+            for (const auto &c: components | std::views::values)
+                if (c && c->GetTypeName() == typeName)
+                    return c.get();
+            return nullptr;
+        }
+
         /**
          * @brief True if this entity and every ancestor is active.
          */
@@ -406,6 +414,80 @@ namespace Amaranth
         // Set by EntityRegistry while this entity is registered, null otherwise.
         // Lets SetName / SetParent keep the registry consistent.
         EntityRegistry *ownerRegistry = nullptr;
+
+    public: // Serialization:
+        void Serialize(XMLNode &node) const override
+        {
+            node.SetAttribute("name", GetName());
+            node.SetAttribute("active", IsActive());
+
+            if (!tags.empty())
+            {
+                XMLNode tagsTemp = node.AddChild("Tags");
+                for (const auto &tag: tags)
+                {
+                    XMLNode t = tagsTemp.AddChild("Tag");
+                    t.SetAttribute("value", tag);
+                }
+            }
+
+            // components is an unordered_map; sort by type name so saves are stable / diffable.
+            std::vector<const Component *> comps;
+            comps.reserve(components.size());
+            for (const auto &c: components | std::views::values)
+                if (c && !c->IsRemoved())
+                    comps.push_back(c.get());
+            std::ranges::sort(comps, [](const Component *a, const Component *b)
+                              { return a->GetTypeName() < b->GetTypeName(); });
+
+            for (const Component *c: comps)
+            {
+                XMLNode cn = node.AddChild("Component");
+                cn.SetAttribute("CType", std::string(c->GetTypeName()));
+                c->Serialize(cn);
+            }
+        }
+
+        void Deserialize(const XMLNode &node) override
+        {
+            bool activeTemp = true;
+            node.GetAttribute("active", activeTemp);
+            SetActive(activeTemp);
+
+            if (XMLNode tagsTemp = node.GetChild("Tags"); tagsTemp.IsValid())
+            {
+                for (XMLNode t: tagsTemp.GetChildren("Tag"))
+                {
+                    std::string value;
+                    t.GetAttribute("value", value);
+                    if (!value.empty())
+                        tags.push_back(std::move(value));
+                }
+            }
+
+            for (XMLNode cn: node.GetChildren("Component"))
+            {
+                std::string type;
+                cn.GetAttribute("CType", type);
+                if (type.empty())
+                    continue;
+
+                // Transform already exists on every entity; anything else is created from the factory.
+                Component *comp = FindComponentByTypeName(type);
+                if (!comp)
+                {
+                    if (!Component::IsRegistered(type))
+                    {
+                        Log::Warning("Scene: entity '{}' has unknown component '{}', skipped.", GetName(), type);
+                        continue;
+                    }
+                    comp = AddComponent(Component::Create(type));
+                    if (!comp)
+                        continue;
+                }
+                comp->Deserialize(cn);
+            }
+        }
     };
 
     struct NameComponent

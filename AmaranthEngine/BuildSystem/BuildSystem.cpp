@@ -151,7 +151,9 @@ namespace Amaranth
 
     std::shared_ptr<AssetBase> ArpLoadAsset(const UUID &id)
     {
-        auto resources           = Engine::Get()->GetResourceSystem();
+        auto resources = Engine::Get()->GetResourceSystem();
+        if (!resources || !resources->IsInitialized())
+            return nullptr; // dev run: no packed archive mounted
         const MasterEntry *entry = resources->Find(id);
         if (!entry)
             return nullptr;
@@ -192,7 +194,14 @@ namespace Amaranth
     std::vector<std::shared_ptr<AssetBase>> ArpLoadAllAssets()
     {
         std::vector<std::shared_ptr<AssetBase>> out;
-        for (const MasterEntry *e: Engine::Get()->GetResourceSystem()->Entries())
+
+        // Dev runs have no packed archive (the Engine only owns a ResourceSystem once one is mounted); assets then
+        // come from loose .meta files instead, so there is nothing to load here.
+        const ResourceSystem *resources = Engine::Get()->GetResourceSystem();
+        if (!resources || !resources->IsInitialized())
+            return out;
+
+        for (const MasterEntry *e: resources->Entries())
             if (auto a = ArpLoadAsset(e->id))
                 out.push_back(std::move(a));
         return out;

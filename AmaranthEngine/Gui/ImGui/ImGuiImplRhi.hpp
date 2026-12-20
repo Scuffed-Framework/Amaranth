@@ -16,7 +16,7 @@
 //     ImGui_ImplRhi_InitInfo info;
 //     info.ColorFormat = <format of the attachment ImGui draws into>;
 //     info.DepthFormat = <format of the depth attachment of that rendering scope, Undefined if none>;
-//     info.ShaderPath  = GetExecutablePath() / "Shaders/ImGui/ImGui.shader";
+//     info.ShaderPath  = "Shaders/ImGui/ImGui.shader"; // ARP asset path (this is the default)
 //     ImGui_ImplRhi_Init(info);
 //
 //     // per frame
@@ -46,8 +46,8 @@ struct ImGui_ImplRhi_InitInfo
     Amaranth::RHI::ImageFormat DepthFormat = Amaranth::RHI::ImageFormat::Undefined;
     uint32_t Samples                       = 1;
 
-    /// Full path to Shaders/ImGui/ImGui.shader (already resolved against the executable directory).
-    std::filesystem::path ShaderPath;
+    /// ARP asset path of ImGui.shader (loaded through File::OpenAsset, same as every other engine shader).
+    std::filesystem::path ShaderPath = "Shaders/ImGui/ImGui.shader";
 
     /// Point RHI::ImGuiBridge::AddTexture at ImGui_ImplRhi_AddTexture (engine Image -> ImTextureID).
     bool InstallImGuiBridge = true;

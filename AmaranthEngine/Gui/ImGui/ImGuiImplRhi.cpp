@@ -11,7 +11,6 @@
 
 #include <Engine/Log/Log.hpp>
 #include <Rendering/RHI/ImGuiBridge.hpp>
-#include <Rendering/RHI/Shaders/Parser/Parser.hpp>
 #include <Rendering/RHI/Shaders/Shader.hpp>
 
 namespace RHI = ::Amaranth::RHI;
@@ -78,37 +77,11 @@ namespace
 
     bool CreateShader(BackendData *bd)
     {
-        Eng::Shaders::ShaderParser parser;
-        const auto parsed = parser.parse(bd->info.ShaderPath.string());
-        if (!parsed)
+        std::string error;
+        bd->shader = Eng::Shader::CreateGraphicsFromAsset(bd->info.ShaderPath.generic_string(), {}, &error);
+        if (!bd->shader)
         {
-            Eng::Log::Error("[ImGui RHI] failed to parse '{}': {}", bd->info.ShaderPath.string(),
-                            parser.getLastError());
-            return false;
-        }
-
-        auto compiled = parser.compileAll(*parsed);
-        if (!compiled)
-        {
-            Eng::Log::Error("[ImGui RHI] failed to compile '{}': {}", bd->info.ShaderPath.string(),
-                            parser.getLastError());
-            return false;
-        }
-
-        std::vector<Eng::Shader::StageBinary> stages;
-        for (auto &c: *compiled)
-        {
-            if (c.stage == Eng::Shaders::ShaderStage::Compute)
-                continue;
-            stages.push_back({.stage = Eng::Shaders::toRhiStage(c.stage), .spirv = std::move(c.spirv)});
-        }
-
-        bd->shader = Eng::Shader::CreateFromStages(stages, "ImGui");
-        if (!bd->shader || !bd->shader->HasStage(RHI::ShaderStage::Vertex) ||
-            !bd->shader->HasStage(RHI::ShaderStage::Fragment))
-        {
-            Eng::Log::Error("[ImGui RHI] '{}' needs a vertex and a fragment entry point", bd->info.ShaderPath.string());
-            bd->shader.reset();
+            Eng::Log::Error("[ImGui RHI] {}", error);
             return false;
         }
         return true;

@@ -61,7 +61,7 @@ namespace Amaranth
         void CreateShaderProgram();
         [[nodiscard]] RHI::Expected<RHI::RhiPipeline> MakePipeline() const;
 
-        const File &shaderStage_;
+        File shaderStage_; // by value: only its path is used; a reference member would dangle for `"x"_asset` temporaries
         std::vector<Shader::Define> defines_;
         std::vector<RHI::RhiBindLayout> additionalLayouts_;
         Ui8Vec3 localSize_;

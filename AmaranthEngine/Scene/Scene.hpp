@@ -141,11 +141,9 @@ namespace Amaranth
             return true;
         }
 
-        // ---- Camera / rendering ------------------------------------------------------------------------------
-        CameraController *GetCameraController() const { return cameraController_; }
-
         bool IsPaused() const { return paused; };
 
+        // ---- rendering ------------------------------------------------------------------------------
         LightManager *GetLightManager() const { return sceneRenderer_ ? sceneRenderer_->GetLightManager() : nullptr; }
         SceneRenderer *GetRenderer() const { return sceneRenderer_; }
 
@@ -212,8 +210,6 @@ namespace Amaranth
 
         SystemHolder systems;
         EntityHolder entities;
-
-        CameraController *cameraController_; //= &CameraController::Get();
 
         LitMeshSFERenderpass *litPass_     = nullptr;
         AtmosphereSFERenderpass *atmoPass_ = nullptr;

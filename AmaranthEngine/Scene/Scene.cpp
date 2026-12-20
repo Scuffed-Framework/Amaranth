@@ -21,102 +21,8 @@
 
 namespace Amaranth
 {
-    // Entity <-> XML
-    //
-    // An entity is serialized as its name / active flag / tags plus every component, each one tagged with its
-    // registered type name (Component::Create(name) rebuilds it on load). Nothing here knows about specific
-    // component types, so new components persist without touching the scene.
-    namespace
-    {
-        constexpr const char *kEntityNode    = "Entity";
-        constexpr const char *kComponentNode = "Comp";
-        // "ctype", not "type": Light::Serialize writes its own "type" attribute onto the same node.
-        constexpr const char *kComponentType = "ctype";
-
-        void SerializeEntity(const Entity &e, XMLNode &node)
-        {
-            node.SetAttribute("name", e.GetName());
-            node.SetAttribute("active", e.IsActive());
-
-            if (!e.tags.empty())
-            {
-                XMLNode tags = node.AddChild("Tags");
-                for (const auto &tag: e.tags)
-                {
-                    XMLNode t = tags.AddChild("Tag");
-                    t.SetAttribute("value", tag);
-                }
-            }
-
-            // components is an unordered_map; sort by type name so saves are stable / diffable.
-            std::vector<const Component *> comps;
-            comps.reserve(e.components.size());
-            for (const auto &c: e.components | std::views::values)
-                if (c && !c->IsRemoved())
-                    comps.push_back(c.get());
-            std::ranges::sort(comps, [](const Component *a, const Component *b)
-                              { return a->GetTypeName() < b->GetTypeName(); });
-
-            for (const Component *c: comps)
-            {
-                XMLNode cn = node.AddChild(kComponentNode);
-                cn.SetAttribute(kComponentType, std::string(c->GetTypeName()));
-                c->Serialize(cn);
-            }
-        }
-
-        Component *FindComponent(Entity &e, std::string_view typeName)
-        {
-            for (auto &c: e.components | std::views::values)
-                if (c && c->GetTypeName() == typeName)
-                    return c.get();
-            return nullptr;
-        }
-
-        void DeserializeEntity(Entity &e, const XMLNode &node)
-        {
-            bool active = true;
-            node.GetAttribute("active", active);
-            e.SetActive(active);
-
-            if (XMLNode tags = node.GetChild("Tags"); tags.IsValid())
-            {
-                for (XMLNode t: tags.GetChildren("Tag"))
-                {
-                    std::string value;
-                    t.GetAttribute("value", value);
-                    if (!value.empty())
-                        e.tags.push_back(std::move(value));
-                }
-            }
-
-            for (XMLNode cn: node.GetChildren(kComponentNode))
-            {
-                std::string type;
-                cn.GetAttribute(kComponentType, type);
-                if (type.empty())
-                    continue;
-
-                // Transform already exists on every entity; anything else is created from the factory.
-                Component *comp = FindComponent(e, type);
-                if (!comp)
-                {
-                    if (!Component::IsRegistered(type))
-                    {
-                        Log::Warning("Scene: entity '{}' has unknown component '{}', skipped.", e.GetName(), type);
-                        continue;
-                    }
-                    comp = e.AddComponent(Component::Create(type));
-                    if (!comp)
-                        continue;
-                }
-                comp->Deserialize(cn);
-            }
-        }
-    } // namespace
-
     Scene::Scene(std::string name, const SceneRendererConfig &cfg, bool populateDefaults) :
-        rendererCfg_(cfg), cameraController_(&CameraController::Get()), name(std::move(name))
+        rendererCfg_(cfg), name(std::move(name))
     {
         if (populateDefaults)
             PopulateDefaults();
@@ -130,6 +36,17 @@ namespace Amaranth
             return;
 
         const std::string owner = mesh.GetOwner() ? mesh.GetOwner()->GetName() : std::string("<detached>");
+
+        // Builtin primitive: `sourcePath` names it. (The Mesh's own ID is just a fresh handle id, so this has to be
+        // checked before the imported-asset branch below.)
+        if (mesh.sourcePath)
+        {
+            if (const auto model = BuiltinModelRegistry::Find(*mesh.sourcePath))
+                mesh.model = model;
+            else
+                Log::Warning("Scene: '{}' uses unknown builtin mesh '{}'.", owner, *mesh.sourcePath);
+            return;
+        }
 
         // Imported mesh: asset UUID + node index.
         if (!mesh.ID.IsNull())
@@ -148,18 +65,26 @@ namespace Amaranth
                 Log::Warning("Scene: '{}': mesh asset '{}' failed to load.", owner, asset->name);
                 return;
             }
+
+            // The asset has no geometry of its own; the node does. Pre-nodeIndex scenes (-1) take the first mesh node.
+            const MeshNode *node = asset->GetNode(mesh.nodeIndex);
+            if (!node || !node->model)
+            {
+                if (mesh.nodeIndex < 0)
+                {
+                    const auto it = std::ranges::find_if(asset->nodes, [](const MeshNode &n) { return n.model != nullptr; });
+                    node          = it != asset->nodes.end() ? &*it : nullptr;
+                }
+                if (!node || !node->model)
+                {
+                    Log::Warning("Scene: '{}': mesh asset '{}' has no mesh at node {}.", owner, asset->name,
+                                 mesh.nodeIndex);
+                    return;
+                }
+            }
+            mesh.model = node->model;
             return;
         }
-
-        // Builtin primitive.
-        if (!mesh.sourcePath)
-            return;
-
-        const std::string &src = *mesh.sourcePath;
-        if (const Model *model = BuiltinModelRegistry::Find(src))
-            mesh.model = *model;
-        else
-            Log::Warning("Scene: '{}' uses unknown builtin mesh '{}'.", owner, src);
     }
 
     void Scene::ResolveMeshes()
@@ -180,7 +105,7 @@ namespace Amaranth
 
         Entity *root = nullptr;
 
-        if (auto model = ::Amaranth::Reflection::rtti_pointer_cast<Model>(asset))
+        if (auto model = Reflection::rtti_pointer_cast<Model>(asset))
         {
             if (model->nodes.empty())
             {
@@ -204,8 +129,12 @@ namespace Amaranth
 
                 if (node.model)
                 {
-                    auto *mesh = e->AddComponent<Mesh>(model.get());
-                    mesh->ID   = model->uuid;
+                    // The asset Model itself has no geometry; each node carries its own GPU model. Bind that one
+                    // (the weak cache keeps it resolvable: it isn't in AssetController, `model->nodes` owns it).
+                    auto *mesh  = e->AddComponent<Mesh>(nullptr);
+                    mesh->ID        = model->uuid;
+                    mesh->nodeIndex = static_cast<int>(i);
+                    mesh->model     = node.model;
                     e->AddComponent<MeshMaterial>();
                 }
                 created[i] = e;
@@ -243,7 +172,7 @@ namespace Amaranth
     Entity *Scene::AddBuiltinMesh(const std::string &entityName, const char *builtin, Entity *parent)
     {
         Entity *e        = AddEntity(entityName, parent);
-        auto *mesh       = e->AddComponent<Mesh>();
+        auto *mesh       = e->AddComponent<Mesh>(nullptr);
         mesh->sourcePath = builtin;
         e->AddComponent<MeshMaterial>();
 
@@ -448,9 +377,9 @@ namespace Amaranth
 
                     index.emplace(e, static_cast<int>(index.size()));
 
-                    XMLNode n = node.AddChild(kEntityNode);
+                    XMLNode n = node.AddChild("Entity");
                     n.SetAttribute("parent", parentIndex);
-                    SerializeEntity(*e, n);
+                    e->Serialize(n);
                 });
     }
 
@@ -488,7 +417,7 @@ namespace Amaranth
             name = sceneName;
 
         std::vector<Entity *> created;
-        for (XMLNode n: root.GetChildren(kEntityNode))
+        for (XMLNode n: root.GetChildren("Entity"))
         {
             std::string entityName;
             n.GetAttribute("name", entityName);
@@ -502,7 +431,7 @@ namespace Amaranth
 
             Entity *e = parent ? entities.CreateChildEntity<Entity>(parent, entityName)
                                : entities.CreateEntity<Entity>(entityName);
-            DeserializeEntity(*e, n);
+            e->Deserialize(n);
             created.push_back(e);
         }
 

@@ -106,6 +106,10 @@ namespace Amaranth
         std::string recordLocator; // ditto
         std::vector<UUID> dependencies; // assets this one needs (e.g. a model's textures)
 
+        // Engine-provided primitive (no source file, stable UUID). Lives in the asset list so AssetRef<T> resolves it,
+        // but is never written to disk (.meta / manifest) and can't be deleted.
+        bool builtin = false;
+
         ~AssetBase() override = default;
 
         virtual void Save()                                = 0;
@@ -231,7 +235,7 @@ namespace Amaranth
     template<typename T>
     [[nodiscard]] bool IsAsset(const std::shared_ptr<AssetBase> &asset)
     {
-        return asset && ::Amaranth::Reflection::rtti_pointer_cast<T>(asset) != nullptr;
+        return asset && Reflection::rtti_pointer_cast<T>(asset) != nullptr;
     }
 
     // Typed leaf that only adds the actual payload
@@ -285,7 +289,7 @@ namespace Amaranth
         template<typename T>
         [[nodiscard]] std::shared_ptr<T> Find(const UUID &guid) const
         {
-            return ::Amaranth::Reflection::rtti_pointer_cast<T>(FindByUUID(guid));
+            return Reflection::rtti_pointer_cast<T>(FindByUUID(guid));
         }
 
         // Adds an already-constructed asset (e.g. freshly imported) to the live asset list.
@@ -302,7 +306,7 @@ namespace Amaranth
         template<typename T>
         std::shared_ptr<Asset<T>> GetAsset(const UUID &guid) const
         {
-            return ::Amaranth::Reflection::rtti_pointer_cast<Asset<T>>(FindByUUID(guid));
+            return Reflection::rtti_pointer_cast<Asset<T>>(FindByUUID(guid));
         }
 
         std::vector<std::shared_ptr<AssetBase>> assets_;
@@ -312,7 +316,7 @@ namespace Amaranth
         {
             static_assert(std::is_base_of_v<AssetBase, T>, "RegisterAsset<T> requires T to derive from AssetBase");
 
-            auto asset  = std::make_shared<T>(forward<Args>(args)...);
+            auto asset  = std::make_shared<T>(std::forward<Args>(args)...);
             asset->name = std::move(assetName);
             assets_.push_back(asset);
             return asset;

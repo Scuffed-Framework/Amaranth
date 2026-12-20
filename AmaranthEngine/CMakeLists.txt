@@ -86,6 +86,18 @@ set_source_files_properties(
 # Keep build output and generated files out of the glob.
 list(FILTER ENGINE_SOURCES EXCLUDE REGEX "/(build|cmake-build[^/]*|CMakeFiles)/")
 
+# ARP build identity. Part of the .rsc key derivation, so it is a CACHE value: stable across reconfigures (no full
+# rebuilds), and the packer reads the same number through CurrentBuildInfo(). Delete it from the cache to roll it.
+# Production builds additionally need -DAMARANTH_RSC_PRODUCTION and -DARP_PUBLIC_KEY_HEX="<64 hex>" (see ArpBoot.hpp).
+if (NOT DEFINED CACHE{ARP_BUILD_TIMESTAMP})
+    string(TIMESTAMP _arp_ts "%s" UTC)
+    set(ARP_BUILD_TIMESTAMP "${_arp_ts}" CACHE STRING "ARP build timestamp (unix seconds)")
+endif ()
+set_source_files_properties(
+        "${CMAKE_CURRENT_SOURCE_DIR}/Assets/ResourceFiles/ArpBoot.cpp"
+        PROPERTIES COMPILE_DEFINITIONS "ARP_BUILD_TIMESTAMP=${ARP_BUILD_TIMESTAMP}ull"
+)
+
 add_library(AmaranthEngine STATIC ${ENGINE_SOURCES})
 
 set_target_properties(AmaranthEngine PROPERTIES

@@ -7,6 +7,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
@@ -193,6 +194,22 @@ namespace Amaranth
 
         static std::shared_ptr<Shader> CreateFromFile(const std::filesystem::path &vertPath,
                                                       const std::filesystem::path &fragPath);
+
+        // ---- ARP-backed factories: the standard way to load an engine .shader
+        // Both read `assetPath` through File::OpenAsset (packed RSC in production, loose file in dev), compile it
+        // with Slang and build the RHI modules. On failure they log, set *error (if given) and return nullptr.
+
+        /// Graphics: compiles every graphics entry point in the file (which stages exist is derived from the file).
+        /// Requires vertex + fragment; tessellation control/eval must come as a pair. Compute entries are ignored.
+        static std::shared_ptr<Shader> CreateGraphicsFromAsset(std::string_view assetPath,
+                                                               const std::vector<Define> &defines = {},
+                                                               std::string *error                 = nullptr);
+
+        /// Compute: `entry` empty = the file's first compute entry point.
+        static std::shared_ptr<Shader> CreateComputeFromAsset(std::string_view assetPath,
+                                                              const std::vector<Define> &defines = {},
+                                                              const std::string &entry           = {},
+                                                              std::string *error                 = nullptr);
 
         ~Shader();
         Shader(const Shader &)            = delete;

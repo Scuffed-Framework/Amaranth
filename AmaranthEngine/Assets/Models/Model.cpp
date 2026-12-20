@@ -217,6 +217,9 @@ namespace Amaranth
 
     bool Model::EnsureLoaded()
     {
+        if (builtin) // generated geometry, there is no source file to import
+            return vertexBuffer != nullptr;
+
         if (!nodes.empty())
             return true;
 
@@ -323,10 +326,9 @@ namespace Amaranth
 
             try
             {
-                Model model{verts, indices};
-                auto mesh            = std::make_shared<Mesh>(&model);
-                mesh->materialAssets = GenerateMaterialAssets(scene);
-                meshCache[index]     = mesh->model.Get();
+                // A plain GPU model (not an asset). The parent Model keeps it alive through its nodes.
+                meshCache[index] = std::make_shared<Model>(verts, indices);
+                // TODO: per-mesh materials: GenerateMaterialAssets(scene) once it returns something.
             } catch (const std::exception &e)
             {
                 Log::Error("Model '{}': GPU upload of '{}' failed: {}", name, m->mName.C_Str(), e.what());

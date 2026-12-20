@@ -253,7 +253,6 @@ namespace Amaranth
                 std::thread::id(); // Set to main thread by default, will be updated if a separate render thread is used
 
         [[nodiscard]] const std::thread::id &GetMainThreadId() const { return g_main_thread_id; }
-
         [[nodiscard]] const std::thread::id &GetRenderThreadId() const { return g_render_thread_id; }
 
         [[nodiscard]] bool IsMainThread() const { return std::this_thread::get_id() == g_main_thread_id; }
@@ -280,6 +279,7 @@ namespace Amaranth
 
     inline std::filesystem::path GetEngineRootPath() { return GetExecutablePath(); }
 
+    // TODO: REMOVE
     inline std::filesystem::path GetEngineAssetsPath()
     {
         return GetEngineRootPath() / "Assets"; // todo: build into .rsc

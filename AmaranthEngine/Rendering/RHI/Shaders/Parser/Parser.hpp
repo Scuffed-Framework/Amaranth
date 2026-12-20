@@ -3,6 +3,7 @@
 #include <Math/Math.hpp>
 #include <optional>
 #include <string>
+#include <string_view>
 #include <vector>
 #include "../Shader.hpp"
 
@@ -87,6 +88,11 @@ namespace Amaranth::Shaders
         ShaderParser();
         ~ShaderParser();
 
+        /// Loads `assetPath` through the ARP (File::OpenAsset: the packed RSC in production, the loose file in dev)
+        /// and parses it. This is the standard entry point for engine shaders.
+        std::optional<ParsedShader> parseAsset(std::string_view assetPath);
+
+        /// Raw disk read, bypasses the ARP. Only for tools that handle files outside the asset set.
         std::optional<ParsedShader> parse(const std::string &filepath);
         std::optional<ParsedShader> parseSource(const std::string &source, const std::string &name = "");
 

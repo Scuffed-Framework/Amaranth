@@ -65,7 +65,6 @@ namespace Amaranth
         initInfo.ColorFormat        = targets.color.front();
         initInfo.DepthFormat        = targets.depth;
         initInfo.Samples            = 1; // the backbuffer is never MSAA
-        initInfo.ShaderPath         = GetExecutablePath() / "Shaders/ImGui/ImGui.shader";
         initInfo.InstallImGuiBridge = true; // engine images ask the RHI for an ImGui texture id
 
         if (!ImGui_ImplRhi_Init(initInfo))

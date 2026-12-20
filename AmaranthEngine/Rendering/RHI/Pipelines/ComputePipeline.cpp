@@ -2,16 +2,14 @@
 
 #include <stdexcept>
 
-#include <Engine/Engine.hpp>
 #include <Engine/Log/Log.hpp>
-#include <Rendering/RHI/Shaders/Parser/Parser.hpp>
 
 namespace Amaranth
 {
     ComputePipeline::ComputePipeline(const File &shaderStage, std::vector<Shader::Define> defines,
                                      std::vector<RHI::RhiBindLayout> additionalLayouts, const Ui8Vec3 localSize,
                                      std::string entry) :
-        shaderStage_(std::move(shaderStage)), defines_(std::move(defines)),
+        shaderStage_(shaderStage), defines_(std::move(defines)),
         additionalLayouts_(std::move(additionalLayouts)), localSize_(localSize), entry_(std::move(entry))
     {
         if (localSize_.x == 0 || localSize_.y == 0 || localSize_.z == 0)
@@ -30,23 +28,14 @@ namespace Amaranth
 
     void ComputePipeline::CreateShaderProgram()
     {
-        Shaders::ShaderParser parser;
-        Log::Info("Loading compute shader: {}", shaderStage_.GetName());
+        // The File carries the ARP asset path it was opened with; the shader is (re)loaded through the ARP from it.
+        const std::string assetPath = shaderStage_.GetPath().generic_string();
+        Log::Info("Loading compute shader: {}", assetPath);
 
-        const auto parsedOpt = parser.parse(File::OpenAsset(shaderStage_.GetName()).ReadAllText());
-        if (!parsedOpt)
-            throw std::runtime_error("Failed to parse compute shader '" + shaderStage_.GetName() +
-                                     "': " + parser.getLastError());
-
-        const auto compiledOpt = parser.compile(*parsedOpt, Shaders::ShaderStage::Compute, defines_, entry_);
-        if (!compiledOpt)
-            throw std::runtime_error("Failed to compile compute shader '" + shaderStage_.GetName() +
-                                     "': " + parser.getLastError());
-
-        const std::string name = shaderStage_.GetName();
-        shader_                = Shader::CreateComputeFromSPIRV(compiledOpt->spirv, name.c_str());
+        std::string error;
+        shader_ = Shader::CreateComputeFromAsset(assetPath, defines_, entry_, &error);
         if (!shader_)
-            throw std::runtime_error("Failed to create RHI compute shader for '" + shaderStage_.GetName() + "'");
+            throw std::runtime_error(error);
     }
 
     RHI::Expected<RHI::RhiPipeline> ComputePipeline::MakePipeline() const

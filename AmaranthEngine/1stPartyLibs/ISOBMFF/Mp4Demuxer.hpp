@@ -10,7 +10,6 @@
 
 #include <algorithm>
 #include <cstdint>
-#include <cstring>
 #include <istream>
 #include <stdexcept>
 #include <string>
@@ -19,8 +18,6 @@
 
 namespace Amaranth::ISOBMFF
 {
-
-
     constexpr uint32_t FourCC(const char (&s)[5])
     {
         return (static_cast<uint32_t>(static_cast<uint8_t>(s[0])) << 24) |

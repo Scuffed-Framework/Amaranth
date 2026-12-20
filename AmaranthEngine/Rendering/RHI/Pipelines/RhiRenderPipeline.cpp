@@ -4,9 +4,7 @@
 #include <stdexcept>
 #include <string>
 
-#include <Engine/Engine.hpp>
 #include <Engine/Log/Log.hpp>
-#include <Rendering/RHI/Shaders/Parser/Parser.hpp>
 
 namespace Amaranth
 {
@@ -82,52 +80,10 @@ namespace Amaranth
 
     void RhiRenderPipeline::CreateShaderProgram()
     {
-        Shaders::ShaderParser parser;
-        const auto parsedOpt = parser.parse((GetExecutablePath() / desc_.shaderPath).string());
-        if (!parsedOpt)
-            throw std::runtime_error("Failed to parse shader '" + desc_.shaderPath.string() +
-                                     "': " + parser.getLastError());
-
-        auto compiledOpt = parser.compileAll(*parsedOpt, desc_.defines);
-        if (!compiledOpt)
-            throw std::runtime_error("Failed to compile shader '" + desc_.shaderPath.string() +
-                                     "': " + parser.getLastError());
-
-        // Collect every graphics stage the .shader file defines. Which optional stages exist (tessellation,
-        // geometry, ...) is derived from the file, not from flags the caller has to keep in sync.
-        std::vector<Shader::StageBinary> stageList;
-        for (auto &c: *compiledOpt)
-        {
-            if (c.stage == Shaders::ShaderStage::Compute)
-                continue; // compute entries in the same file aren't consumed by a graphics pipeline
-
-            const RHI::ShaderStage stage = Shaders::toRhiStage(c.stage);
-            auto existing =
-                    std::ranges::find_if(stageList, [stage](const Shader::StageBinary &s) { return s.stage == stage; });
-            if (existing != stageList.end())
-            {
-                Log::Warning("Shader '{}' defines more than one {} entry point; using the last one",
-                             desc_.shaderPath.string(), Shaders::stageToString(c.stage));
-                existing->spirv = std::move(c.spirv);
-            } else
-            {
-                stageList.push_back({.stage = stage, .spirv = std::move(c.spirv)});
-            }
-        }
-
-        const auto has = [&](RHI::ShaderStage s)
-        { return std::ranges::any_of(stageList, [s](const Shader::StageBinary &b) { return b.stage == s; }); };
-
-        if (!has(RHI::ShaderStage::Vertex) || !has(RHI::ShaderStage::Fragment))
-            throw std::runtime_error("Graphics pipeline '" + desc_.shaderPath.string() +
-                                     "' requires both vertex and fragment shaders");
-        if (has(RHI::ShaderStage::TessControl) != has(RHI::ShaderStage::TessEval))
-            throw std::runtime_error("Tessellation requires both control and evaluation stages");
-
-        const std::string name = desc_.shaderPath.filename().string();
-        shader_                = Shader::CreateFromStages(stageList, name.c_str());
+        std::string error;
+        shader_ = Shader::CreateGraphicsFromAsset(desc_.shaderPath.generic_string(), desc_.defines, &error);
         if (!shader_)
-            throw std::runtime_error("Failed to create RHI shader modules for '" + desc_.shaderPath.string() + "'");
+            throw std::runtime_error(error);
 
         hasTessellation_ = shader_->HasStage(RHI::ShaderStage::TessControl);
         hasGeometry_     = shader_->HasStage(RHI::ShaderStage::Geometry);

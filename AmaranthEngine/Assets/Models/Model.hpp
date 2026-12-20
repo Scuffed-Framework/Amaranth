@@ -21,7 +21,9 @@
 
 namespace Amaranth
 {
-    static constexpr UUID Builtin_Cube = UUID::ConstevalGenerate(HashString("__cube__"));
+    static constexpr UUID Builtin_Cube   = UUID::ConstevalGenerate(HashString("__cube__"));
+    static constexpr UUID Builtin_Sphere = UUID::ConstevalGenerate(HashString("__sphere__"));
+    static constexpr UUID Builtin_Quad   = UUID::ConstevalGenerate(HashString("__quad__"));
 
     class MaterialAsset;
     struct ModelImportSettings
@@ -150,31 +152,48 @@ namespace Amaranth
         void Draw(RHI::CommandList &commandBuffer, uint32_t instanceCount = 1) const;
     };
 
+    /**
+     * @brief Engine-provided primitives (__cube__, __sphere__, __quad__).
+     *
+     * Each one IS a Model asset: AssetController owns it under a stable UUID (Builtin_*), so an AssetRef<Model> to
+     * it resolves like any other asset and survives serialization. The registry only maps name -> that same object
+     * (weakly: AssetController::Shutdown frees the GPU buffers while the device is still alive).
+     * Populated by MeshFactory::RegisterBuiltins(), which needs the GPU device and the AssetController.
+     */
     class BuiltinModelRegistry
     {
     public:
-        using TRegistryMapBuiltins = std::unordered_map<std::string, Model>;
+        using TRegistryMapBuiltins = std::unordered_map<std::string, std::weak_ptr<Model>>;
 
-        static bool RegisterBuiltin(const std::string &name, Model model)
+        // Idempotent: registering a name twice returns the first one.
+        static std::shared_ptr<Model> Register(const std::string &name, Model model, const UUID &id)
         {
-            return RegistryBuiltins().emplace(name, std::move(model)).second;
+            if (auto existing = Find(name))
+                return existing;
+
+            auto *assets = AssetController::Get();
+            if (!assets)
+                return nullptr;
+
+            auto asset     = std::make_shared<Model>(std::move(model));
+            asset->name    = name;
+            asset->uuid    = id;
+            asset->builtin = true; // no source file: never saved, never in a manifest
+            assets->AddAsset(asset);
+            RegistryBuiltins()[name] = asset;
+            return asset;
         }
 
-        static Model *Find(const std::string &name)
+        [[nodiscard]] static std::shared_ptr<Model> Find(const std::string &name)
         {
-            auto it = RegistryBuiltins().find(name);
-            return it != RegistryBuiltins().end() ? &it->second : nullptr;
+            const auto it = RegistryBuiltins().find(name);
+            return it != RegistryBuiltins().end() ? it->second.lock() : nullptr;
         }
 
         static TRegistryMapBuiltins &RegistryBuiltins()
         {
             static TRegistryMapBuiltins impl;
             return impl;
-        }
-
-        static bool Register(const std::string &builtinName, Model model)
-        {
-            return RegisterBuiltin(builtinName, std::move(model));
         }
     };
 } // namespace Amaranth

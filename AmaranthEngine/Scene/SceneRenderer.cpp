@@ -159,7 +159,7 @@ namespace Amaranth
         auto *wnd = WindowManager::Get()->GetWindow(0);
         auto &io  = ImGui::GetIO();
 
-        CameraController *cameraController = scene->GetCameraController();
+        CameraController *cameraController = &CameraController::Get();
         cameraController->SetFrameInput(wnd, io.WantCaptureMouse, io.WantCaptureKeyboard);
         {
             ZoneScopedN("CameraController::Update");

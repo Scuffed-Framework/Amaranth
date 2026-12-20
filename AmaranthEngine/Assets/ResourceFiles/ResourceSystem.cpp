@@ -11,7 +11,7 @@ namespace Amaranth
 
     namespace MasterManifest
     {
-        static constexpr uint8_t kMagic[4] = {'S', 'M', 'M', 'F'};
+        static constexpr uint8_t kMagic[4] = {'A', 'R', 'S', 'C'};
 
         std::vector<uint8_t> Seal(std::span<const uint8_t> plain, const RscKeyDeriver::BuildInfo &info)
         {
@@ -27,6 +27,7 @@ namespace Amaranth
             std::memcpy(out.data(), kMagic, 4);
             std::memcpy(out.data() + 4, nonce.bytes, sizeof(nonce.bytes));
             std::memcpy(out.data() + 4 + sizeof(nonce.bytes), sealed.data(), sealed.size());
+
             return out;
         }
 
@@ -107,8 +108,8 @@ namespace Amaranth
             {
                 if (raw.size() != 16)
                     throw std::runtime_error("bad id length");
-                UUID id;
-                std::memcpy((void *) id.Bytes(), raw.data(), 16);
+                constexpr UUID id;
+                std::memcpy(const_cast<uint8_t *>(id.Bytes()), raw.data(), 16);
                 return id;
             };
 
@@ -177,7 +178,7 @@ namespace Amaranth
 
     const MasterEntry *ResourceSystem::Find(const UUID &id) const
     {
-        auto it = m_entries.find(id);
+        const auto it = m_entries.find(id);
         return it == m_entries.end() ? nullptr : &it->second;
     }
 
@@ -227,8 +228,8 @@ namespace Amaranth
         const MasterEntry *e = Find(id);
         if (!e)
             return nullptr;
-        MountedRscFile *pkg = GetPackage(e->packageIndex);
-        const ArpRecord *r  = pkg ? pkg->FindRecord(id) : nullptr;
+        const MountedRscFile *pkg = GetPackage(e->packageIndex);
+        const ArpRecord *r        = pkg ? pkg->FindRecord(id) : nullptr;
         if (!r)
             return nullptr;
         // the registry and the package's authenticated directory must agree on where the asset lives

@@ -8,7 +8,6 @@
 
 namespace Amaranth
 {
-
     struct Keyframe
     {
         Keyframe() = default;

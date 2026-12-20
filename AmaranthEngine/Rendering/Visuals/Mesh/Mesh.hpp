@@ -61,6 +61,7 @@ namespace Amaranth
     public: // Data
         // TODO: UUIDs can store builtin meshes!
         UUID ID;                               // the model (asset) this mesh comes from (also used for dnd)
+        int nodeIndex = -1;                    // imported meshes: index into that Model's `nodes` (its GPU model)
         std::optional<std::string> sourcePath; // builtins only. EX: __cube__, __icosphere__
 
         AssetRef<Model> model;
@@ -73,13 +74,14 @@ namespace Amaranth
             Component::Serialize(node);
             XMLNode mesh = node.AddChild("Mesh");
             mesh.SetAttribute(std::string("UUID"), ID.ToString());
+            mesh.SetAttribute("assetNode", nodeIndex);
             for (const auto &materialAsset: materialAssets)
             {
                 if (!materialAsset.IsNull())
                     mesh.SetAttribute(std::string("MaterialUUID"), materialAsset.id.ToString());
-                if (sourcePath)
-                    mesh.SetAttribute("Source Path", sourcePath.value());
             }
+            if (sourcePath) // was inside the material loop: builtins without materials never saved their source
+                mesh.SetAttribute("Source Path", sourcePath.value());
             mesh.SetAttribute("Model", model.id.ToString());
         }
 
@@ -92,7 +94,7 @@ namespace Amaranth
 
             ID = UUID::FromString(mesh.GetAttribute(std::string("UUID")));
 
-            int nodeIndex = -1;
+            nodeIndex = -1;
             mesh.GetAttribute("assetNode", nodeIndex);
 
             for (const auto &[key, val]: mesh.GetAttributes({"MaterialUUID"}))

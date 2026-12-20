@@ -134,6 +134,9 @@ namespace Amaranth
         }
 
         // File information
+        /// The path this File was constructed with. For OpenAsset() that is the asset path (ARP name), not an
+        /// absolute disk path: pass it back to OpenAsset()/ShaderParser::parseAsset() to reload.
+        [[nodiscard]] const fs::path &GetPath() const { return m_path; }
         std::string GetName() const;
         std::string GetNameWithoutExtension() const;
         std::string GetExtension() const;

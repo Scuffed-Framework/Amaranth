@@ -237,7 +237,7 @@ namespace Amaranth
     {
         for (auto &asset: assets_)
         {
-            if (!asset)
+            if (!asset || asset->builtin)
                 continue;
             asset->Save();     // write the payload/data file
             asset->SaveMeta(); // write just this asset's .meta sidecar
@@ -300,7 +300,12 @@ namespace Amaranth
 
     bool AssetController::RemoveAsset(const UUID &guid)
     {
-        File::Delete(FindByUUID(guid)->assetPath);
+        const auto asset = FindByUUID(guid);
+        if (!asset || asset->builtin)
+            return false;
+
+        if (!asset->assetPath.empty())
+            File::Delete(asset->assetPath);
         return std::erase_if(assets_, [&](const std::shared_ptr<AssetBase> &a) { return a && a->uuid == guid; }) > 0;
     }
 
@@ -333,7 +338,7 @@ namespace Amaranth
 
         for (const auto &asset: assets_)
         {
-            if (asset)
+            if (asset && !asset->builtin)
                 asset->Serialize(root);
         }
 
