@@ -16,7 +16,7 @@ $root = Split-Path $PSScriptRoot -Parent
 Push-Location $root
 
 $buildStateFile = Join-Path $root "build\.build_state.json"
-$versionHeader = Join-Path $root "AmaranthEngine\Engine\Version.cpp"
+$versionHeader = Join-Path $root "Code\AmaranthEngine\Engine\Version.cpp"
 
 $now = Get-Date
 $currentYear = $now.Year
@@ -107,6 +107,6 @@ Import-VsDevEnvironment
 
 cmake --build --preset conan2-$buildType
 if ($LASTEXITCODE -ne 0) { Write-Host "Build failed" -ForegroundColor Red; Pop-Location; exit 1 }
-Copy-Item -Path "$PSScriptRoot/../AmaranthEngine/Shaders" -Destination "$out/Shaders" -Recurse
+Copy-Item -Path "$PSScriptRoot/../Code/AmaranthEngine/Shaders" -Destination "$out/Shaders" -Recurse
 Write-Host "==> Build succeeded" -ForegroundColor Green
 Pop-Location

@@ -29,6 +29,9 @@ class SfEngineConan(ConanFile):
 
     def requirements(self):
         android = self.settings.os == "Android"
+        windows = self.settings.os == "Windows" or self.settings.os == "WindowsCE" or self.settings.os == "WindowsStore"
+        linux = self.settings.os == "Linux"
+        apple = self.settings.os == "iOS" or self.settings.os == "tvOS" or self.settings.os == "Macos" or self.settings.os == "watchOS" or self.settings.os == "visionOS"
 
         # Scripting
         self.requires("angelscript/2.39.0")
@@ -37,8 +40,8 @@ class SfEngineConan(ConanFile):
         self.requires("mimalloc/3.6.1")
 
         # Audio
-        self.requires("openal-soft/1.24.3")
-        self.requires("opusfile/0.12")
+        self.requires("miniaudio/0.11.25")
+        self.requires("opus/1.5.2")
 
         # Video
         self.requires("dav1d/1.5.4")
@@ -93,7 +96,8 @@ class SfEngineConan(ConanFile):
         self.requires("libjpeg/9f", force=True)
 
         # Platforms
-        # self.requires("android-ndk/r29")
+        # if android:
+        self.requires("android-ndk/r29")
 
         # Debug
         self.requires("tracy/0.15")

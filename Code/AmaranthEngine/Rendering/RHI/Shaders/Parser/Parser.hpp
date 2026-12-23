@@ -1,0 +1,156 @@
+#pragma once
+
+#include <Math/Math.hpp>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+#include "../Shader.hpp"
+
+namespace Amaranth::Shaders
+{
+    enum class ShaderStage
+    {
+        Vertex,
+        Fragment,
+        Compute,
+        Geometry,
+        TessellationControl,
+        TessellationEvaluation
+    };
+
+    // Capability requirement (from #pragma require)
+    struct ShaderCapabilityRequirement
+    {
+        std::string feature; // e.g. "compute_shaders", "texture3d"
+        int tier = 0;        // optional tier (0 = any)
+    };
+
+    // Specialization constant (from #pragma specialize)
+    struct ShaderSpecializationConstant
+    {
+        std::string name;
+        std::string defaultValue;
+        uint32_t constantId = 0; // assigned in declaration order
+    };
+
+    // One [shader("...")] entry point Slang found inside the file.
+    // Populated by ShaderParser::discoverEntryPoints() -- never hand-authored.
+    struct ShaderEntryPointInfo
+    {
+        std::string name;
+        ShaderStage stage;
+        glm::uvec3 workgroupSize = {1, 1, 1};
+        bool hasWorkgroupSize    = false;
+    };
+
+    struct ParsedShader
+    {
+        std::string name; // derived from the filename -- no more `Shader "..."` header
+        std::string filepath;
+        std::string source; // comment-stripped file text; #import/#include not yet expanded
+
+        std::vector<ShaderEntryPointInfo> entryPoints;
+
+        std::vector<ShaderCapabilityRequirement> requirements;
+        std::string fallbackShader;
+        std::vector<ShaderSpecializationConstant> specializationConstants;
+        std::vector<std::vector<std::string>> multiCompileKeywords;
+
+        UVec3 workgroupSizeOverride   = {1, 1, 1};
+        bool hasWorkgroupSizeOverride = false;
+        bool usesBindless             = false;
+    };
+
+    struct CompiledShader
+    {
+        std::string name;
+        ShaderStage stage;
+        std::vector<uint32_t> spirv;
+        std::string entryPoint;
+        glm::uvec3 workgroupSize = {1, 1, 1};
+        bool hasWorkgroupSize    = false;
+    };
+
+    // ShaderParser
+    class ShaderParser
+    {
+    public:
+        ShaderParser();
+        ~ShaderParser();
+
+        /// Loads `assetPath` through the ARP (File::OpenAsset: the packed RSC in production, the loose file in dev)
+        /// and parses it. This is the standard entry point for engine shaders.
+        std::optional<ParsedShader> ParseAsset(std::string_view assetPath);
+
+        /// Raw disk read, bypasses the ARP. Only for tools that handle files outside the asset set.
+        std::optional<ParsedShader> Parse(const std::string &filepath);
+        std::optional<ParsedShader> ParseSource(const std::string &source, const std::string &name = "");
+
+        // Compiles the file once (no extra defines) purely to ask Slang which
+        // [shader("...")] entry points it contains. Populates shader.entryPoints.
+        // compile()/compileAll() call this automatically if it hasn't been run.
+        bool DiscoverEntryPoints(ParsedShader &shader);
+
+        std::optional<CompiledShader> Compile(const ParsedShader &shader, ShaderStage stage,
+                                              const std::vector<Shader::Define> &defines = {},
+                                              const std::string &entry                   = "");
+        std::optional<std::vector<CompiledShader>> CompileAll(const ParsedShader &shader,
+                                                              const std::vector<Shader::Define> &defines = {});
+
+        [[nodiscard]] const std::string &GetLastError() const { return lastError_; }
+
+    private:
+        void SetError(const std::string &error);
+
+        // Linear scan for #pragma metadata -- there's no block structure left to parse.
+        void ScanPragmas(ParsedShader &shader);
+        // Injects defines/specialization-constant decls, resolves #import/#include,
+        // returns source ready to hand to Slang.
+        std::string Preprocess(const ParsedShader &shader, const std::vector<Shader::Define> &defines);
+
+        std::string lastError_;
+    };
+
+    inline RHI::ShaderStage toRhiStage(ShaderStage stage)
+    {
+        switch (stage)
+        {
+            case ShaderStage::Vertex:
+                return RHI::ShaderStage::Vertex;
+            case ShaderStage::Fragment:
+                return RHI::ShaderStage::Fragment;
+            case ShaderStage::Compute:
+                return RHI::ShaderStage::Compute;
+            case ShaderStage::Geometry:
+                return RHI::ShaderStage::Geometry;
+            case ShaderStage::TessellationControl:
+                return RHI::ShaderStage::TessControl;
+            case ShaderStage::TessellationEvaluation:
+                return RHI::ShaderStage::TessEval;
+        }
+        return RHI::ShaderStage::None;
+    }
+
+    inline const char *stageToString(ShaderStage stage)
+    {
+        switch (stage)
+        {
+            case ShaderStage::Vertex:
+                return "vertex";
+            case ShaderStage::Fragment:
+                return "fragment";
+            case ShaderStage::Compute:
+                return "compute";
+            case ShaderStage::Geometry:
+                return "geometry";
+            case ShaderStage::TessellationControl:
+                return "tess_control";
+            case ShaderStage::TessellationEvaluation:
+                return "tess_eval";
+            default:
+                return "unknown";
+        }
+    }
+
+} // namespace Amaranth::Shaders

@@ -51,3 +51,6 @@ Claude_EXAMPLES/
 .idea/
 /SF_Engine/RHI/RPI/
 /scripts/conan-ext/openapv/all/build/
+
+# Logs
+*.log

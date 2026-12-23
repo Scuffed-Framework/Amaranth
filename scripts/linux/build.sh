@@ -16,7 +16,7 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 BUILD_STATE_FILE="$ROOT/build_number.txt"
-VERSION_HEADER="$ROOT/AmaranthEngine/Engine/Version.cpp"
+VERSION_HEADER="$ROOT/Code/AmaranthEngine/Engine/Version.cpp"
 
 CURRENT_YEAR=$(date +%Y)
 CURRENT_MONTH_PADDED=$(date +%m)
@@ -78,6 +78,6 @@ cmake --build "$BUILD_DIR" --config "$BUILD_TYPE"
 
 rm -rf "$BUILD_DIR/Shaders"
 mkdir -p "$BUILD_DIR/Shaders"
-cp -r "$ROOT/AmaranthEngine/Shaders/." "$BUILD_DIR/Shaders/"
+cp -r "$ROOT/Code/AmaranthEngine/Shaders/." "$BUILD_DIR/Shaders/"
 
 echo "==> Build succeeded"
