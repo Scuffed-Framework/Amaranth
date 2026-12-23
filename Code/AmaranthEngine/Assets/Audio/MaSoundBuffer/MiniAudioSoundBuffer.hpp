@@ -32,7 +32,6 @@
  * OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.                              *
  *****************************************************************************/
 #pragma once
-#pragma once
 #include <Assets/Audio/SoundBuffer.hpp>
 
 namespace Amaranth

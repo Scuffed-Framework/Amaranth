@@ -60,7 +60,7 @@ namespace Amaranth::Shaders
             case SLANG_STAGE_DOMAIN:
                 return ShaderStage::TessellationEvaluation;
             default:
-                return std::nullopt; // e.g. SLANG_STAGE_NONE -- not one of ours
+                return std::nullopt; // e.g. SLANG_STAGE_NONE (not one of ours)
         }
     }
 
@@ -229,9 +229,6 @@ namespace Amaranth::Shaders
     } // namespace
 
     // ShaderParser
-
-    ShaderParser::ShaderParser()  = default;
-    ShaderParser::~ShaderParser() = default;
 
     void ShaderParser::SetError(const std::string &error)
     {

@@ -76,8 +76,8 @@ namespace Amaranth::Shaders
     class ShaderParser
     {
     public:
-        ShaderParser();
-        ~ShaderParser();
+        ShaderParser() = default;
+        ~ShaderParser() = default;
 
         /// Loads `assetPath` through the ARP (File::OpenAsset: the packed RSC in production, the loose file in dev)
         /// and parses it. This is the standard entry point for engine shaders.
@@ -103,7 +103,7 @@ namespace Amaranth::Shaders
     private:
         void SetError(const std::string &error);
 
-        // Linear scan for #pragma metadata -- there's no block structure left to parse.
+        // Linear scan for #pragma metadata (there's no block structure left to parse)
         void ScanPragmas(ParsedShader &shader);
         // Injects defines/specialization-constant decls, resolves #import/#include,
         // returns source ready to hand to Slang.
@@ -152,5 +152,4 @@ namespace Amaranth::Shaders
                 return "unknown";
         }
     }
-
 } // namespace Amaranth::Shaders

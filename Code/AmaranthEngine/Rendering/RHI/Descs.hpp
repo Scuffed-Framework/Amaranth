@@ -47,7 +47,7 @@ namespace Amaranth::RHI
     {
     };
 
-    // ---------------------------------------------------------------- Buffers
+    // Buffers
     struct BufferDesc
     {
         uint64_t size           = 0;
@@ -68,7 +68,7 @@ namespace Amaranth::RHI
         const char *debugName       = nullptr;
     };
 
-    // ---------------------------------------------------------------- Bindings
+    // Bindings
     enum class DescriptorType : uint8_t
     {
         Sampler,
@@ -337,7 +337,7 @@ namespace Amaranth::RHI
         const char *debugName = nullptr;
     };
 
-    // ---------------------------------------------------------------- Swapchain
+    // Swapchain
     enum class PresentMode : uint8_t
     {
         Immediate,
@@ -365,7 +365,7 @@ namespace Amaranth::RHI
         uint32_t index = 0;
     };
 
-    // ---------------------------------------------------------------- Queries
+    // Queries
     enum class QueryType : uint8_t
     {
         Timestamp,

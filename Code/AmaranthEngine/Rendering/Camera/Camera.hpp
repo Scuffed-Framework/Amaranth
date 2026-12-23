@@ -132,7 +132,7 @@ namespace Amaranth
                 return InfiniteFarProjection(aspect);
 
             Mat4 p = glm::perspective(glm::radians(fovDeg), aspect, nearPlane, farPlane);
-            p[1][1] *= -1.0f; // flip   y cuz vulkan yk
+            p[1][1] *= -1.0f; // Y flip because of Vulkan
             return p;
         }
 

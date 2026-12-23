@@ -185,39 +185,12 @@ namespace Amaranth
             RHI::MainDevice().WaitIdle();
             return -3;
         }
-        // 3. Android
-        // clang-format off
-        SDL_AddEventWatch([](void *userData, SDL_Event *e) -> bool
-        {
-            auto *pEngine = static_cast<Engine *>(userData);
-            switch (e->type)
-            {
-                case SDL_EVENT_WINDOW_HIDDEN:
-                case SDL_EVENT_WILL_ENTER_BACKGROUND:
-                    ApplicationBus::Broadcast(&ApplicationEventBus::OnSuspend); // stop rendering, destroy swapchain/surface
-                    break;
-                case SDL_EVENT_WINDOW_SHOWN:
-                case SDL_EVENT_DID_ENTER_FOREGROUND:
-                    ApplicationBus::Broadcast(&ApplicationEventBus::OnResume); // recreate surface + swapchain
-                    break;
-                case SDL_EVENT_LOW_MEMORY:
-                    ApplicationBus::Broadcast(&ApplicationEventBus::OnLowMemory);
-                    break;
-                case SDL_EVENT_TERMINATING:
-                    ApplicationBus::Broadcast(&ApplicationEventBus::OnTerminate); // save state; you may get no more time
-                    break;
-            }
-            return true;
-        },
-        &engine
-        );
-        // clang-format on
-
-        // 4. The engine owns the loop. It calls back into app->OnUpdate() and app->OnShutdown().
+        
+        // 3. The engine owns the loop. It calls back into app->OnUpdate() and app->OnShutdown().
         engine.SetApplication(app.get());
         const int32_t rc = engine.Run();
 
-        // 5. Ordered teardown: application (viewports, panels) dies here, engine after.
+        // 4. Ordered teardown: application (viewports, panels) dies here, engine after.
         engine.SetApplication(nullptr);
         app.reset();
         return rc;

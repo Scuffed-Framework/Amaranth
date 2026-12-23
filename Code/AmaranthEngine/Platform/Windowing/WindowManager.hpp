@@ -54,12 +54,6 @@ namespace Amaranth
         /** Logs SDL_GetError() and returns false if `result` is false. SDL3 returns bool for most calls. */
         static bool CheckSdl(bool result);
 
-        /**
-         * Gets the Vulkan instance extensions SDL needs to create window surfaces.
-         * The returned array is owned by SDL; do not free it.
-         */
-        std::pair<const char *const *, uint32_t> GetInstanceExtensions() const;
-
         std::vector<std::unique_ptr<Window>> &GetWindows() { return windows; }
 
         std::vector<std::unique_ptr<Monitor>> &GetMonitors() { return monitors; }

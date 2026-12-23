@@ -137,18 +137,26 @@ namespace Amaranth
                         window->HandleEvent(*event);
                 }
                 break;
-
+            case SDL_EVENT_WINDOW_HIDDEN:
             case SDL_EVENT_WILL_ENTER_BACKGROUND:
                 self->inBackground.store(true);
                 self->onBackground(true);
+                ApplicationBus::Broadcast(&ApplicationEventBus::OnSuspend); // stop rendering, destroy swapchain/surface
                 break;
-
+            
+            case SDL_EVENT_WINDOW_SHOWN:
             case SDL_EVENT_DID_ENTER_FOREGROUND:
                 self->inBackground.store(false);
                 self->onBackground(false);
+                ApplicationBus::Broadcast(&ApplicationEventBus::OnResume);
+                break;
+
+            case SDL_EVENT_LOW_MEMORY:
+                ApplicationBus::Broadcast(&ApplicationEventBus::OnLowMemory);
                 break;
 
             case SDL_EVENT_TERMINATING:
+                ApplicationBus::Broadcast(&ApplicationEventBus::OnTerminate); // save state; you may get no more time
                 Engine::Get()->RequestClose();
                 break;
 
@@ -217,17 +225,5 @@ namespace Amaranth
                 return monitor.get();
         }
         return nullptr;
-    }
-
-    std::pair<const char *const *, uint32_t> WindowManager::GetInstanceExtensions() const
-    {
-        Uint32 count                  = 0;
-        const char *const *extensions = SDL_Vulkan_GetInstanceExtensions(&count);
-        if (!extensions)
-        {
-            CheckSdl(false);
-            return {nullptr, 0};
-        }
-        return {extensions, count};
     }
 } // namespace Amaranth

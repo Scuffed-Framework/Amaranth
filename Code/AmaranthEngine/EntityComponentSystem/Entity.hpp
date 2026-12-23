@@ -16,7 +16,6 @@
 
 namespace Amaranth
 {
-
     using EntityId                          = uint64_t;
     constexpr std::uint64_t InvalidEntityId = 0u; // should do the trick
 
